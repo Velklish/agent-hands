@@ -69,7 +69,7 @@ function prepareSelection(input) {
         steps = plan.steps;
         checkSource = plan.checkSource;
     }
-    return { scope, changes, steps, checkSource, result: { changed: steps.length > 0 || changes.some(c => c.before !== c.after), shifted } };
+    return { scope, changes, steps, checkSource, diagnostics: projection?.diagnostics ?? [], result: { changed: steps.length > 0 || changes.some(c => c.before !== c.after), shifted } };
 }
 function prepare(input) {
     if (!input || typeof input !== 'object' || ('selections' in input && (!Array.isArray(input.selections) || Object.keys(input).some(k => !['selections', 'root'].includes(k)))))
@@ -77,18 +77,32 @@ function prepare(input) {
     const selections = 'selections' in input ? input.selections.map(s => ({ ...s, root: input.root })) : [input];
     if (!selections.length || new Set(selections.map(s => s.target)).size !== selections.length)
         throw new TypeError('Expected distinct hook targets');
+    const account = selections.find(s => s.registration)?.registration?.accountHome;
+    if (account) {
+        const shared = accountScope(locations(selections[0]).scope, account);
+        const pending = findAccountOperation(shared);
+        if (pending && pending.pointers[0] !== shared.pointers[0])
+            throw new Error('Account hook operation pending in another project');
+    }
     const plans = [...selections].sort((a, b) => a.target.localeCompare(b.target)).map(prepareSelection);
     const changes = plans.flatMap(p => p.changes);
-    const account = selections.find(s => s.registration)?.registration?.accountHome;
+    const diagnostics = plans.flatMap(p => p.diagnostics);
     const scope = accountScope({ ...plans[0].scope, targets: changes.map(row => row.file) }, account);
     assertHookOperationIdle(scope);
-    return { changes, steps: plans.flatMap(p => p.steps), checkSources: () => plans.forEach(p => p.checkSource?.()), scope, account, result: { changed: plans.some(p => p.result.changed), shifted: plans.some(p => p.result.shifted) } };
+    return { changes, steps: plans.flatMap(p => p.steps), checkSources: () => plans.forEach(p => p.checkSource?.()), scope, account, result: { changed: plans.some(p => p.result.changed), shifted: plans.some(p => p.result.shifted), ...(diagnostics.length ? { diagnostics } : {}) } };
 }
 function accountScope(scope, home) {
     if (!home)
         return scope;
     const privateRoot = path.join(realpathSync(home), '.agent-hands', 'account-hooks');
     return { ...scope, directory: path.join(privateRoot, 'transaction'), pointers: [...scope.pointers, path.join(privateRoot, 'pending')] };
+}
+function findAccountOperation(scope) {
+    const accountPointer = scope.pointers[1];
+    const pending = findHookOperation(scope.directory, [accountPointer]);
+    if (pending && (pending.pointers.length !== 2 || pending.pointers[1] !== accountPointer))
+        throw new Error('Unexpected account hook operation scope');
+    return pending;
 }
 const plans = new WeakMap();
 export function prepareWorkspaceHooks(input) {
@@ -128,7 +142,13 @@ export function inspectWorkspaceHookOperation({ root, accountHome }) {
     // A workspace pointer describes the selection; it never supplies a filesystem destination.
     let recorded = null;
     if (raw !== null) {
-        const ref = JSON.parse(raw);
+        let ref;
+        try {
+            ref = JSON.parse(raw);
+        }
+        catch {
+            throw new Error('Invalid workspace operation pointer');
+        }
         if (!ref || !Array.isArray(ref.pointers) || !Array.isArray(ref.targets))
             throw new Error('Invalid workspace operation pointer');
         recorded = ref;
@@ -137,9 +157,10 @@ export function inspectWorkspaceHookOperation({ root, accountHome }) {
         recorded = findHookOperation(localDirectory, [pointer]);
         if (!recorded && accountHome) {
             const shared = accountScope({ directory: localDirectory, pointers: [pointer] }, accountHome);
-            const pending = findHookOperation(shared.directory, shared.pointers);
-            if (pending?.pointers[0] === pointer)
-                recorded = pending;
+            const pending = findAccountOperation(shared);
+            if (pending && pending.pointers[0] !== pointer)
+                return { pending: false, registration: false, blockedBy: 'another-project' };
+            recorded = pending;
         }
     }
     if (!recorded)
