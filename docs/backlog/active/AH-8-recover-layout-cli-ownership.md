@@ -1,10 +1,11 @@
 # AH-8 · Recover CLI layout writes when ownership cannot be saved
 
-- **Order:** 10
 - **Scope:** [Workspace resources](../../reference/layout.md)
 - **Created:** 2026-11-24
 - **Dependencies:** none
 - **Cost:** —
+- **Previous order:** 10
+- **Taken:** 2026-11-26
 
 ## Context
 
