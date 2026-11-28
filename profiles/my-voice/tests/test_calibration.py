@@ -295,6 +295,27 @@ class CalibrationTests(unittest.TestCase):
         self.assertEqual(self.profile.read_bytes(), default + pointer + evidence)
         self.assertEqual(self.author.read_bytes(), author_intro + draft + b'\r\n\r\n' + first + second)
 
+    def test_unindented_reference_destinations_keep_exact_bytes_without_consuming_neighbors(self):
+        default = b'# Personal voice\r\n\r\nReply briefly.\r\n\r\n'
+        draft = (f'## {LEGACY_HEADING}\r\n\r\n'
+                 'Read [guide] and [ordinary]. Do not copy [missing] or [blocked].\r\n\r\n').encode()
+        angle = b'[guide]:  \r\n<references/author guide.md>  \r\n"Exact title"  \r\n'
+        ordinary = b'[ordinary]:\r\nreferences/drafts(v2).md\t\'Other title\' \r\n'
+        evidence = (b'## Shared evidence\r\n\r\n'
+                    b'~~~markdown\r\n[guide]:\r\nwrong-fenced-target.md\r\n~~~\r\n\r\n'
+                    + angle + b'   [private]: references/private.md\r\n' + ordinary
+                    + b'> "Keep this block in the default profile."\r\n\r\n'
+                    b'[missing]:\r\n [next]: references/next.md\r\n\r\n'
+                    b'[blocked]:\r\n> "This block is not a destination."\r\n')
+        self.profile.write_bytes(default + draft + evidence)
+        apply(self.profile, self.proposal, review(self.profile, {}, self.proposal))
+
+        pointer = (b"For drafts or revisions in the user's voice only, load `AUTHOR-VOICE.md` beside this file. "
+                   b'Do not load it for ordinary replies.\r\n\r\n')
+        author_intro = AUTHOR_TEMPLATE.read_text(encoding='utf-8').split('## ', 1)[0].replace('\n', '\r\n').encode()
+        self.assertEqual(self.profile.read_bytes(), default + pointer + evidence)
+        self.assertEqual(self.author.read_bytes(), author_intro + draft + b'\r\n\r\n' + angle + ordinary)
+
     def test_genre_and_warning_migration_leaves_fenced_examples_byte_for_byte(self):
         default = b'# Personal voice\r\n\r\nReply briefly.\r\n\r\n'
         draft = f'## {LEGACY_HEADING}\r\n\r\nWrite short letters.\r\n\r\n'.encode()

@@ -45,6 +45,7 @@ async function apply(plan: LayoutPlan, file: string, config: string) {
   const lock = state + '.lock';
   let fd: number | undefined = openSync(lock, 'wx', 0o600);
   let lockMoved = false;
+  let ownershipPublished = false;
   try {
     const readOwnership = () => {
       const stat = lstatSync(state, { throwIfNoEntry: false });
@@ -78,12 +79,20 @@ async function apply(plan: LayoutPlan, file: string, config: string) {
           throw error;
         }
       }
+      ownershipPublished = true;
     } });
     return {written:result.written,updated:result.updated,removed:result.removed};
   } finally {
     if (fd !== undefined) closeSync(fd);
-    // After rename the lock name is free for the next invocation.
-    if (!lockMoved) unlinkSync(lock);
+    if (!lockMoved) {
+      try { unlinkSync(lock); }
+      catch (error) {
+        if (ownershipPublished) {
+          throw Error('Layout and ownership were published, but the ownership lock could not be removed. Verify it links to the published state before clearing it.', { cause: error });
+        }
+        throw error;
+      }
+    }
   }
 }
 type HookCommand = 'hooks-plan' | 'hooks-apply' | 'hooks-inspect' | 'hooks-recover' | 'hooks-migrate';

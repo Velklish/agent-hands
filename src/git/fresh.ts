@@ -5,6 +5,7 @@ type Issue = { timeoutMs: number } | { detail: string };
 export type FreshWarning = { code: 'not-repo'; repoAbs: string }
   | { code: 'no-origin' | 'unknown-default' }
   | { code: 'local-timeout'; command: string; timeoutMs: number }
+  | { code: 'local-terminated'; command: string; signal: NodeJS.Signals }
   | { code: 'fetch'; issue: Issue }
   | { code: 'missing-local'; branch: string; fetchOk: boolean }
   | { code: 'unknown-divergence'; branch: string }
@@ -59,23 +60,29 @@ export function freshenRepo(repoAbs: string, { timeoutMs = GIT_NET_TIMEOUT_MS, l
     headBehindDefault: null, checkoutBehind: null, checkoutAhead: null,
     dirty: null, updated: false, fetchOk: false, warnings: [],
   };
-  let localTimedOut = false;
+  let localFailed = false;
   const local = (...args: string[]) => {
     const remaining = budget(localTimeoutMs);
     const result = run(args, remaining);
-    if (timedOut(result) && !localTimedOut) {
-      localTimedOut = true;
-      res.warnings.push({ code: 'local-timeout', command: args[0] === '--no-optional-locks' ? args[1] : args[0], timeoutMs: remaining });
+    if (!localFailed) {
+      const command = args[0] === '--no-optional-locks' ? args[1] : args[0];
+      if (timedOut(result)) {
+        res.warnings.push({ code: 'local-timeout', command, timeoutMs: remaining });
+        localFailed = true;
+      } else if (result.signal) {
+        res.warnings.push({ code: 'local-terminated', command, signal: result.signal });
+        localFailed = true;
+      }
     }
     return result;
   };
 
   if (local('rev-parse', '--git-dir').status !== 0) {
-    if (!localTimedOut) res.warnings.push({ code: 'not-repo', repoAbs });
+    if (!localFailed) res.warnings.push({ code: 'not-repo', repoAbs });
     return res;
   }
   if (local('remote', 'get-url', 'origin').status !== 0) {
-    if (!localTimedOut) res.warnings.push({ code: 'no-origin' });
+    if (!localFailed) res.warnings.push({ code: 'no-origin' });
     return res;
   }
 
@@ -97,7 +104,7 @@ export function freshenRepo(repoAbs: string, { timeoutMs = GIT_NET_TIMEOUT_MS, l
   res.dirty = status === null ? null : status !== '';
 
   if (!res.branch) {
-    if (!localTimedOut) res.warnings.push({ code: 'unknown-default' });
+    if (!localFailed) res.warnings.push({ code: 'unknown-default' });
     return res;
   }
   const br = res.branch;
@@ -109,7 +116,7 @@ export function freshenRepo(repoAbs: string, { timeoutMs = GIT_NET_TIMEOUT_MS, l
     }
   }
   if (local('rev-parse', '--verify', '--quiet', `refs/heads/${br}`).status !== 0) {
-    if (!localTimedOut) res.warnings.push({ code: 'missing-local', branch: br, fetchOk });
+    if (!localFailed) res.warnings.push({ code: 'missing-local', branch: br, fetchOk });
     return res;
   }
 
@@ -119,7 +126,7 @@ export function freshenRepo(repoAbs: string, { timeoutMs = GIT_NET_TIMEOUT_MS, l
     res.warnings.push({ code: 'unknown-divergence', branch: br });
     return res;
   }
-  if (observeOnly || !fetchOk || !res.behind || localTimedOut) return res;
+  if (observeOnly || !fetchOk || !res.behind || localFailed) return res;
 
   const tree = current !== br || status === '' ? 'clean' : status === null ? 'unknown' : 'dirty';
   if (res.ahead || tree !== 'clean') {

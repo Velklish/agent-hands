@@ -1,4 +1,6 @@
 import assert from 'node:assert/strict';
+import childProcess from 'node:child_process';
+import { syncBuiltinESMExports } from 'node:module';
 import { existsSync, mkdirSync, readFileSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { test } from 'node:test';
@@ -327,5 +329,27 @@ test('a timed-out setup probe is not evidence of a missing checkout or origin', 
   } finally {
     if (previous === undefined) delete process.env.GIT_TEST_HANG_LOCAL;
     else process.env.GIT_TEST_HANG_LOCAL = previous;
+  }
+});
+
+
+test('a terminated local setup probe reports the signal and does not fetch', t => {
+  const root = fixture(t);
+  const dir = checkout(seed(path.join(root, 'origin')), path.join(root, 'work'));
+  const original = childProcess.spawnSync;
+  let terminated;
+  t.mock.method(childProcess, 'spawnSync', (exe, args, options) => {
+    assert.notEqual(args[2], 'fetch');
+    if (args[2] === terminated) return { status: null, stdout: '', stderr: '', signal: 'SIGSEGV' };
+    return original(exe, args, options);
+  });
+  syncBuiltinESMExports();
+  t.after(() => { t.mock.restoreAll(); syncBuiltinESMExports(); });
+  for (const command of ['rev-parse', 'remote']) {
+    terminated = command;
+    const state = freshenRepo(dir);
+    assert.deepEqual(state.warnings, [{ code: 'local-terminated', command, signal: 'SIGSEGV' }]);
+    assert.equal(state.updated, false);
+    assert.equal(state.fetchOk, false);
   }
 });

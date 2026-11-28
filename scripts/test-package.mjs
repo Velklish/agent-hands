@@ -162,7 +162,7 @@ planLayout({...input,target:'unknown'});`);
 function checkLayoutRollback(project, node) {
   write(path.join(project,'fail-layout-state.mjs'), `import fs from 'node:fs';import path from 'node:path';import {syncBuiltinESMExports} from 'node:module';
 const state=path.resolve(process.argv.at(-1));
-const {openSync,writeFileSync,renameSync,linkSync}=fs;
+const {openSync,writeFileSync,renameSync,linkSync,unlinkSync}=fs;
 let lock;
 fs.openSync=(file,...args)=>{const fd=openSync(file,...args);if(file===state+'.lock')lock=fd;return fd;};
 fs.writeFileSync=(file,...args)=>{
@@ -185,6 +185,12 @@ fs.linkSync=(from,to)=>{
     if(process.env.AH_FAIL==='race')writeFileSync(state,'concurrent ownership');
   }
   return linkSync(from,to);
+};
+fs.unlinkSync=(file)=>{
+  if(file===state+'.lock' && process.env.AH_FAIL==='cleanup'){
+    throw Object.assign(Error('synthetic cleanup failure'),{code:'EPERM'});
+  }
+  return unlinkSync(file);
 };
 syncBuiltinESMExports();`);
   for (const failure of ['write','publish']) {
@@ -238,6 +244,17 @@ syncBuiltinESMExports();`);
     assert.equal(read(output),'first');
     assert.equal(fs.existsSync(state),false);
     fs.unlinkSync(output);
+    if (failure==='publish') {
+      inject('cleanup','Layout and ownership were published, but the ownership lock could not be removed');
+      assert.equal(read(output),'first');
+      const locked=fs.statSync(state+'.lock',{bigint:true});
+      const published=fs.statSync(state,{bigint:true});
+      assert.equal(locked.dev,published.dev);
+      assert.equal(locked.ino,published.ino);
+      assert.throws(()=>node(...args),{status:1});
+      fs.unlinkSync(state+'.lock');
+      assert.equal(fs.existsSync(state),true);
+    }
     node(...args);
     const before=read(state), stateMode=fs.statSync(state).mode;
     if (process.platform!=='win32') { fs.chmodSync(output,0o640); fs.chmodSync(copied,0o640); fs.chmodSync(helper,0o755); }

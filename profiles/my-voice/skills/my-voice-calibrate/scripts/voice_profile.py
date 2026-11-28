@@ -132,17 +132,34 @@ def split_legacy(text, title):
         suffix = text[end:evidence_start] + shared + text[evidence_end:]
     default = text[:start] + AUTHOR_RULE + newline * 2 + suffix
     # Both files retain the same directory. Copy only reference definitions used across the split.
-    definition = re.compile(r'^ {0,3}\[([^\]\r\n]+)\]:[^\r\n]*'
-                            r'(?:\r?\n(?! {0,3}\[[^\]\r\n]+\]:)[ \t]+[^ \t\r\n][^\r\n]*)*'
-                            r'(?:\r?\n|$)', re.M)
+    title_break = r'\r?\n(?![ \t]*(?:\r?\n|$))'
+    title = (rf'(?:"(?:\\[^\r\n]|[^"\\\r\n]|{title_break})*"'
+             rf"|'(?:\\[^\r\n]|[^'\\\r\n]|{title_break})*'"
+             rf'|\((?:\\[^\r\n]|[^()\\\r\n]|{title_break})*\))')
+    next_line = (r'\r?\n(?! {0,3}(?:\[[^\]\r\n]+\]:|(?:#{1,6}|[-+*>]|\d{1,9}[.)])(?=[ \t\r\n]|$)'
+                 r'|(?:-{3,}|_{3,}|\*{3,})[ \t]*(?:\r?\n|$)))[ \t]*')
+    definition = re.compile(r'^ {0,3}\[([^\]\r\n]+)\]:[ \t]*' + rf'(?:{next_line})?'
+                            r'(?:<(?:\\[^\r\n]|[^<>\\\r\n])*>|(?P<bare>(?:\\[<>]|[^\x00-\x20\x7f<>])+))'
+                            rf'(?:[ \t]+{title}|[ \t]*\r?\n[ \t]*{title})?[ \t]*(?:\r?\n|$)', re.M)
+
+    def definitions(visible):
+        for match in definition.finditer(visible):
+            depth = 0
+            for token in re.findall(r'\\[\\()]|[()]', match['bare'] or ''):
+                depth += int(token == '(') - int(token == ')')
+                if depth < 0:
+                    break
+            if depth == 0:
+                yield match
+
     def label(value):
         return ' '.join(value.casefold().split())
     def with_references(body, other):
         visible = outside_fences(body)
-        own = {label(match[1]) for match in definition.finditer(visible)}
+        own = {label(match[1]) for match in definitions(visible)}
         uses = {label(value) for value in re.findall(r'\[([^\]\r\n]+)\](?![(:])', visible)}
         needed = []
-        for match in definition.finditer(outside_fences(other)):
+        for match in definitions(outside_fences(other)):
             name = label(match[1])
             if name in uses - own:
                 needed.append(other[match.start():match.end()])

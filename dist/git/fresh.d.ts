@@ -15,6 +15,10 @@ export type FreshWarning = {
     command: string;
     timeoutMs: number;
 } | {
+    code: 'local-terminated';
+    command: string;
+    signal: NodeJS.Signals;
+} | {
     code: 'fetch';
     issue: Issue;
 } | {
