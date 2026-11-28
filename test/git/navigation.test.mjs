@@ -1,4 +1,6 @@
 import assert from 'node:assert/strict';
+import childProcess from 'node:child_process';
+import { syncBuiltinESMExports } from 'node:module';
 import { appendFileSync, existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { test } from 'node:test';
@@ -226,6 +228,25 @@ test('lookup is read-only by default; an explicit update changes tracking refs',
   assert.equal(state.dirty, true);
   assert.equal(state.updated, true);
   assert.equal(git(dir, 'rev-parse', 'origin/main'), head);
+});
+
+test('fresh reports a timed-out checkout probe for directory and named targets', async t => {
+  const root = fixture(t);
+  const dir = seed(path.join(root, 'repos/team/project'));
+  const calls = [];
+  t.mock.method(childProcess, 'spawnSync', (_exe, args, { timeout }) => {
+    calls.push([args, timeout]);
+    return { status: null, stdout: '', stderr: '', error: Object.assign(new Error('synthetic'), { code: 'ETIMEDOUT' }) };
+  });
+  syncBuiltinESMExports();
+  t.after(() => { t.mock.restoreAll(); syncBuiltinESMExports(); });
+  const nav = createNavigation(options(root, dir));
+  for (const target of ['.', 'project']) {
+    await assert.rejects(nav.fresh(target), {
+      problem: { code: 'local-timeout', abs: dir, command: 'rev-parse', timeoutMs: 5000 },
+    });
+  }
+  assert.deepEqual(calls, Array.from({ length: 2 }, () => [['-C', dir, 'rev-parse', '--show-toplevel'], 5000]));
 });
 
 test('offline, empty, ambiguous and inconsistent search outcomes are distinct', async (t) => {

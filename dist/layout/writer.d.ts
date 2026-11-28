@@ -66,6 +66,7 @@ export interface Artifacts {
 export interface TransactionOptions {
     atomic?: AtomicOutputs;
     commitBindings?: () => Change;
+    checkRollbackPath?: (relative: string) => void;
 }
 export interface OutputWriterOptions {
     adopt?: boolean;
@@ -115,7 +116,8 @@ export declare class Writer {
     }): void;
     copyDir(srcAbs: string, destRel: string, options?: CopyOptions): void;
     copyFile({ src, rel, origin }: CopyEntry): void;
-    transaction<T>(extraPaths: string[], apply: () => Promise<T>, { commitBindings, atomic }?: TransactionOptions): Promise<T>;
+    removeOutput(file: string): void;
+    transaction<T>(extraPaths: string[], apply: () => Promise<T>, { commitBindings, atomic, checkRollbackPath }?: TransactionOptions): Promise<T>;
     preflight(reject?: (message: string) => never): void;
     commit(beforeWrites?: () => void, atomic?: AtomicOutputs, mutations?: OutputMutations): void;
     apply(beforeWrites?: () => void, atomic?: AtomicOutputs, mutations?: OutputMutations): string[];

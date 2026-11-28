@@ -29,7 +29,15 @@ export interface Artifacts {
   group(rel: string): string | null;
   commit(root: string, staged: Staged[], old: Ownership, mutations?: OutputMutations): ArtifactChange;
 }
-export interface TransactionOptions { atomic?: AtomicOutputs; commitBindings?: () => Change }
+export interface TransactionOptions { atomic?: AtomicOutputs; commitBindings?: () => Change; checkRollbackPath?: (relative: string) => void }
+type FileImage = { bytes: Buffer; mode: number | null };
+
+function matchesImage(file: string, image: FileImage | null) {
+  const stat = lstatSync(file, { throwIfNoEntry: false });
+  if (!image) return !stat;
+  return stat?.isFile() && stat.nlink === 1 && (image.mode === null || (stat.mode & 0o7777) === image.mode)
+    && readFileSync(file).equals(image.bytes);
+}
 export interface OutputWriterOptions {
   adopt?: boolean;
   protectEdits?: boolean;
@@ -70,6 +78,7 @@ export class Writer {
   readonly replacedDirs = new Set<string>();
   readonly released = new Set<string>();
   private createdDirs = new Set<string>();
+  #ownershipWrites?: Map<string, FileImage | null>;
   private stagedParents = new Map<string, string>();
   declare root: string;
   declare adopt: boolean;
@@ -171,7 +180,13 @@ export class Writer {
     this.stage(rel, readFileSync(src), { origin, mode: execAtSource ? EXEC_BITS : this.#configuration.preserveExecuteBits ? null : 0 });
   }
 
-  async transaction<T>(extraPaths: string[], apply: () => Promise<T>, { commitBindings, atomic }: TransactionOptions = {}) {
+  removeOutput(file: string) {
+    rmSync(file);
+    this.#ownershipWrites?.set(file, null);
+  }
+
+  async transaction<T>(extraPaths: string[], apply: () => Promise<T>,
+    { commitBindings, atomic, checkRollbackPath }: TransactionOptions = {}) {
     const dirs = [...this.replacedDirs].map(rel => {
       const abs = path.join(this.root, rel);
       return { abs, mode: process.platform === 'win32' ? null : lstatSync(abs).mode & 0o7777 };
@@ -185,14 +200,30 @@ export class Writer {
     });
     this.commitBindings = commitBindings;
     this.deferred = true;
+    const writes = checkRollbackPath ? (this.#ownershipWrites = new Map()) : undefined;
     let result;
     try {
       result = await apply();
     } catch (error) {
       this.sources?.rollback();
       this.layout?.rollback();
-      for (const { abs, bytes } of saved) {
-        if (bytes === null && existsSync(abs) && !lstatSync(abs).isDirectory()) rmSync(abs);
+      const conflicts: string[] = [];
+      const mayRestore = ({ rel, abs, bytes, mode }: typeof saved[number]) => {
+        if (!writes) return true;
+        if (!writes.has(abs)) return false;
+        try {
+          checkRollbackPath?.(rel);
+          if (matchesImage(abs, bytes === null ? null : { bytes, mode })) return false;
+          if (matchesImage(abs, writes.get(abs)!)) return true;
+        } catch {
+          // An unreadable destination is not evidence that this operation still owns it.
+        }
+        conflicts.push(rel);
+        return false;
+      };
+      for (const entry of saved) {
+        const { abs, bytes } = entry;
+        if (bytes === null && mayRestore(entry) && existsSync(abs) && !lstatSync(abs).isDirectory()) rmSync(abs);
       }
       for (const dir of [...this.createdDirs].sort((a, b) => b.length - a.length)) {
         try { rmdirSync(dir); } catch (e) {
@@ -200,8 +231,9 @@ export class Writer {
         }
       }
       for (const { abs } of dirs) mkdirSync(abs, { recursive: true, mode: 0o700 });
-      for (const { rel, abs, bytes, mode } of saved) {
-        if (bytes === null) continue;
+      for (const entry of saved) {
+        const { rel, abs, bytes, mode } = entry;
+        if (bytes === null || !mayRestore(entry)) continue;
         const secure = atomic?.paths.has(rel) ? atomic : undefined;
         const restoredMode = secure && !secure.restoreOriginalMode ? 0o600 : mode;
         if (!existsSync(abs) || !readFileSync(abs).equals(bytes)) {
@@ -213,8 +245,11 @@ export class Writer {
         }
       }
       for (const { abs, mode } of dirs.reverse()) if (mode !== null) chmodSync(abs, mode);
+      if (conflicts.length) {
+        throw new Error(`${error instanceof Error ? error.message : String(error)}. Manual recovery required for layout outputs changed during rollback: ${conflicts.join(', ')}`, { cause: error });
+      }
       throw error;
-    } finally { this.deferred = false; this.createdDirs.clear(); }
+    } finally { this.deferred = false; this.createdDirs.clear(); this.#ownershipWrites = undefined; }
     this.sources?.finalize();
     this.layout?.finalize();
     return result;
@@ -259,7 +294,7 @@ export class Writer {
     for (const rel of this.replacedFiles) {
       const file = path.join(this.root, rel);
       if (mutations) mutations.remove(file);
-      else rmSync(file);
+      else this.removeOutput(file);
     }
     for (const rel of [...this.replacedDirs].sort((a, b) => b.length - a.length)) {
       const file = path.join(this.root, rel);
@@ -295,9 +330,17 @@ export class Writer {
             if (dir === first) break;
           }
         }
-        if (atomic?.paths.has(s.rel)) this.#configuration.atomicWrite(s.abs, s.buf, { mode: 0o600, stagingDir: atomic.stagingDir });
-        else writeFileSync(s.abs, s.buf);
-        this.#applyMode(s);
+        if (this.#ownershipWrites) {
+          const current = atomic?.paths.has(s.rel) ? 0o600
+            : (lstatSync(s.abs, { throwIfNoEntry: false })?.mode ?? (0o666 & ~process.umask())) & 0o7777;
+          const mode = process.platform === 'win32' ? null : this.#desiredMode(s, current);
+          this.#configuration.atomicWrite(s.abs, s.buf, { mode, stagingDir: atomic?.stagingDir });
+          this.#ownershipWrites.set(s.abs, { bytes: s.buf, mode });
+        } else {
+          if (atomic?.paths.has(s.rel)) this.#configuration.atomicWrite(s.abs, s.buf, { mode: 0o600, stagingDir: atomic.stagingDir });
+          else writeFileSync(s.abs, s.buf);
+          this.#applyMode(s);
+        }
       }
       (s.diskHash === null ? this.written : this.updated).push(s.rel);
       this.files[s.rel] = s.newHash;
@@ -328,7 +371,10 @@ export class Writer {
     const desired = this.#desiredMode(s, current);
     if (desired === current) return false;
     if (mutations) mutations.write(s.abs, s.buf, desired);
-    else chmodSync(s.abs, desired);
+    else {
+      chmodSync(s.abs, desired);
+      this.#ownershipWrites?.set(s.abs, { bytes: s.buf, mode: desired });
+    }
     return true;
   }
 
@@ -354,7 +400,7 @@ export class Writer {
           if (aliasesNew) continue;
         }
         if (mutations) mutations.remove(abs);
-        else rmSync(abs);
+        else this.removeOutput(abs);
         removed.push(rel);
         if (!mutations) this.#rmEmptyParents(path.dirname(abs));
       }

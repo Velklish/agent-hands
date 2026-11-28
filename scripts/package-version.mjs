@@ -12,7 +12,9 @@ export function packageVersion(root) {
   const lock = JSON.parse(read('package-lock.json'));
   const readme = read('README.md').split(/^## Install\s*$/m)[1]?.split(/^## /m)[0] ?? '';
   const tags = [...readme.matchAll(/^npm install --save-exact git\+\S+agent-hands\.git#v(\S+)$/gm)].map(match => match[1]);
-  const heading = [...read('CHANGELOG.md').matchAll(/^## (\S+)\s*$/gm)].map(match => match[1]).find(value => release.test(value));
+  const headings = [...read('CHANGELOG.md').matchAll(/^##(?:[ \t]+([^\r\n]*)|(?=\r?$))/gm)]
+    .map(match => (match[1] ?? '').trim());
+  const heading = headings[headings[0] === 'Unreleased' ? 1 : 0];
   const fields = [
     ['package-lock.json version',lock.version],
     ['package-lock.json packages[""] version',lock.packages?.['']?.version],

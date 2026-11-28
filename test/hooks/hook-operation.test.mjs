@@ -13,6 +13,15 @@ function fixture(root) {
   return { directory,targets,pointers:[path.join(root,'pointer')] };
 }
 const changes = scope => scope.targets.map(file => ({ file,before:null,after:'applied' }));
+function requirePendingRefusal(scope) {
+  try {
+    commitHookOperation(scope,changes(scope));
+  } catch (error) {
+    if (error?.constructor === Error && error.message === 'Unfinished hook operation') return;
+    throw error;
+  }
+  assert.fail('Pending operation unexpectedly returned successfully');
+}
 const [, ,child, root, boundary] = process.argv;
 if (child === '--child') {
   const scope = fixture(root);
@@ -45,8 +54,7 @@ if (child === '--child') {
       const scope = fixture(root);
       assert.equal(spawnSync(process.execPath,[fileURLToPath(import.meta.url),'--child',root,String(boundary)],{stdio:'inherit'}).status,73);
       if (boundary < 7) {
-        assert.throws(() => commitHookOperation(scope,changes(scope)),{message:'Unfinished hook operation'},
-          'Pending operation must refuse re-entry with the unfinished-operation diagnostic');
+        requirePendingRefusal(scope);
         assert.throws(() => recoverHookOperation({ ...scope,targets:[...scope.targets].reverse() }),/scope mismatch/);
         recoverHookOperation(scope);
       } else assert.equal(findHookOperation(scope.directory,scope.pointers),null);

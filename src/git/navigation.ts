@@ -5,7 +5,7 @@ import { findRepo, type Candidate } from './fuzzy.js';
 import { discoverRoot, EXTERNAL_ZONE, isCloneDir, isDirectory, normalizeNs, nsUnderZone, repoAbsPath,
   relativeInside, underTakenZoneName, WORKSPACE_DIRS, zoneOfNs } from './layout.js';
 import { freshenRepo } from './fresh.js';
-import { gitClone, gitRun, gitToplevel } from './process.js';
+import { gitClone, gitOutput, gitRun, timedOut, GIT_LOCAL_TIMEOUT_MS } from './process.js';
 import { scanZone } from './state.js';
 
 export function ensureWorkspaceDirs(root: string) {
@@ -15,10 +15,21 @@ export function ensureWorkspaceDirs(root: string) {
 export type NavigationProblem = { code: 'empty' | 'search-disabled' | 'search-unavailable' | 'invalid-search' | 'not-found' | 'other' }
   | { code: 'ambiguous'; source: 'local' | 'remote' }
   | { code: 'reserved' | 'outside-zones' | 'unsafe-namespace' | 'not-checkout'; abs: string; exists: boolean }
+  | { code: 'local-timeout'; abs: string; command: 'rev-parse'; timeoutMs: number }
   | { code: 'enclosing-repo'; abs: string; top: string; zone: typeof WORKSPACE_DIRS[number] };
 
 export class NavigationError extends Error {
   constructor(message: string, readonly candidates: Candidate[] = [], readonly problem: NavigationProblem = { code: 'other' }) { super(message); }
+}
+
+function checkoutTopLevel(abs: string) {
+  const result = gitRun(['-C', abs, 'rev-parse', '--show-toplevel'], { timeoutMs: GIT_LOCAL_TIMEOUT_MS });
+  if (timedOut(result)) {
+    throw new NavigationError(`Local Git rev-parse timed out after ${GIT_LOCAL_TIMEOUT_MS / 1000} s: ${abs}`, [],
+      { code: 'local-timeout', abs, command: 'rev-parse', timeoutMs: GIT_LOCAL_TIMEOUT_MS });
+  }
+  const top = gitOutput(result);
+  return top ? path.resolve(top) : null;
 }
 
 function probeDisk(root: string, target: string, cwd = process.cwd()) {
@@ -201,7 +212,7 @@ export function createNavigation({ root: explicitRoot, cwd = process.cwd(), rout
   }
   function locateCheckout(target = '.'): CheckoutLocation {
     const abs = path.resolve(cwd, target);
-    const top = gitToplevel(abs);
+    const top = checkoutTopLevel(abs);
     if (!top) throw new NavigationError(`Not inside a Git clone: ${abs}`, [], { code: 'not-checkout', abs, exists: isDirectory(abs) });
     const zone = enclosingZone(root, abs, top);
     if (zone) throw new NavigationError(`Not inside a Git clone: ${abs}`, [], { code: 'enclosing-repo', abs, top, zone });
@@ -209,7 +220,7 @@ export function createNavigation({ root: explicitRoot, cwd = process.cwd(), rout
   }
   function verifyCheckoutRoot(target: string): CheckoutLocation {
     const abs = path.resolve(cwd, target);
-    const top = gitToplevel(abs);
+    const top = checkoutTopLevel(abs);
     const canonical = realPath(abs);
     if (!top || !canonical || canonical !== realPath(top)) {
       throw new NavigationError(`Not a clone root: ${abs}`, [], { code: 'not-checkout', abs, exists: isDirectory(abs) });

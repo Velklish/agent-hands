@@ -82,6 +82,11 @@ mode when specified. The caller owns rollback and final commit in this mode. Omi
 to use the standalone transaction. Staged data and rendered previews can contain configuration
 values; don't send them as diagnostics.
 
+Use `applyLayout(plan, previous, { publishOwnership })` to publish a caller-owned
+record after the writes. The callback must report any publication failure before replacing
+the prior record. When it throws, layout restores outputs that still match its writes.
+It preserves and names outputs changed in the meantime.
+
 ### Deliver caller-rendered output
 
 Use `createOutputWriter(root, {files}, options)` when the consumer renders its own files. Stage
@@ -123,6 +128,6 @@ The shared parser suite covers invalid skill frontmatter. The layout suite check
 
 ### Recover an interrupted CLI apply
 
-For a handled ownership write or rename failure, the CLI restores the prior layout files and modes and leaves the prior ownership file in place. After correcting the I/O failure, retry with the same `--state` path. The temporary record is beside the ownership file; publishing it does not rename across filesystems.
+For a handled ownership write or rename failure, the CLI restores the prior layout files and modes and leaves the prior ownership file in place. After correcting the I/O failure, retry with the same `--state` path. The temporary record is beside the ownership file; publishing it does not rename across filesystems. Before publication, the CLI checks that the ownership record still matches what it read. If a concurrent change blocks publication or rollback, it preserves the changed file and reports the failure. Inspect the indicated paths before retrying.
 
 The CLI does not journal layout changes for process interruption. If the process dies before publication, it can leave partial output and a `<state>.lock` file. Do not promote that file or use a different state path to adopt output. Confirm the original process is gone, then restore affected files, modes and the ownership record to the pre-apply state from a trusted backup (or remove only outputs independently verified as created by this attempt). If you cannot verify the prior state, stop rather than deleting unknown files. Remove the abandoned lock only after restoring the prior state, and retry with the original state path. The same backup procedure applies if a separate I/O failure prevents rollback.

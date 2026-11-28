@@ -25,6 +25,24 @@ test('package metadata agrees offline and reports each file if only the manifest
   });
 });
 
+test('the current release heading cannot be skipped because its version is malformed', t => {
+  const fixture = scratch(t);
+  for (const file of ['package.json','package-lock.json','README.md']) {
+    copyFileSync(path.join(root,file),path.join(fixture,file));
+  }
+  const version = packageVersion(root);
+  const changelog = path.join(fixture,'CHANGELOG.md');
+  for (const prefix of ['', '## Unreleased\n\n- Draft notes.\n\n']) {
+    writeFileSync(changelog,`# Changelog\n\n${prefix}## ${version}\n`);
+    assert.equal(packageVersion(fixture),version);
+    for (const heading of ['v0.1.3','Invalid release heading']) {
+      writeFileSync(changelog,`# Changelog\n\n${prefix}## ${heading}\n\n## ${version}\n`);
+      assert.throws(()=>packageVersion(fixture),error=>
+        error.message.includes(`CHANGELOG.md current release heading: found ${JSON.stringify(heading)}`));
+    }
+  }
+});
+
 test('the glossary and reference describe the shipped entry points', () => {
   assert.match(read('docs/GLOSSARY.md'),/installed `agent-hands` CLI and root JavaScript API/);
   const reference = read('docs/reference/README.md');

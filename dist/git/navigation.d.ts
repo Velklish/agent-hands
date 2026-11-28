@@ -13,6 +13,11 @@ export type NavigationProblem = {
     abs: string;
     exists: boolean;
 } | {
+    code: 'local-timeout';
+    abs: string;
+    command: 'rev-parse';
+    timeoutMs: number;
+} | {
     code: 'enclosing-repo';
     abs: string;
     top: string;

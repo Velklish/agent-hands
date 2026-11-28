@@ -4,7 +4,7 @@ import { isDiskPath, isUrl, routeUrl, sameRepositoryUrl } from './address.js';
 import { findRepo } from './fuzzy.js';
 import { discoverRoot, EXTERNAL_ZONE, isCloneDir, isDirectory, normalizeNs, nsUnderZone, repoAbsPath, relativeInside, underTakenZoneName, WORKSPACE_DIRS, zoneOfNs } from './layout.js';
 import { freshenRepo } from './fresh.js';
-import { gitClone, gitRun, gitToplevel } from './process.js';
+import { gitClone, gitOutput, gitRun, timedOut, GIT_LOCAL_TIMEOUT_MS } from './process.js';
 import { scanZone } from './state.js';
 export function ensureWorkspaceDirs(root) {
     for (const name of WORKSPACE_DIRS)
@@ -18,6 +18,14 @@ export class NavigationError extends Error {
         this.candidates = candidates;
         this.problem = problem;
     }
+}
+function checkoutTopLevel(abs) {
+    const result = gitRun(['-C', abs, 'rev-parse', '--show-toplevel'], { timeoutMs: GIT_LOCAL_TIMEOUT_MS });
+    if (timedOut(result)) {
+        throw new NavigationError(`Local Git rev-parse timed out after ${GIT_LOCAL_TIMEOUT_MS / 1000} s: ${abs}`, [], { code: 'local-timeout', abs, command: 'rev-parse', timeoutMs: GIT_LOCAL_TIMEOUT_MS });
+    }
+    const top = gitOutput(result);
+    return top ? path.resolve(top) : null;
 }
 function probeDisk(root, target, cwd = process.cwd()) {
     const abs = path.resolve(cwd, target);
@@ -220,7 +228,7 @@ export function createNavigation({ root: explicitRoot, cwd = process.cwd(), rout
     }
     function locateCheckout(target = '.') {
         const abs = path.resolve(cwd, target);
-        const top = gitToplevel(abs);
+        const top = checkoutTopLevel(abs);
         if (!top)
             throw new NavigationError(`Not inside a Git clone: ${abs}`, [], { code: 'not-checkout', abs, exists: isDirectory(abs) });
         const zone = enclosingZone(root, abs, top);
@@ -230,7 +238,7 @@ export function createNavigation({ root: explicitRoot, cwd = process.cwd(), rout
     }
     function verifyCheckoutRoot(target) {
         const abs = path.resolve(cwd, target);
-        const top = gitToplevel(abs);
+        const top = checkoutTopLevel(abs);
         const canonical = realPath(abs);
         if (!top || !canonical || canonical !== realPath(top)) {
             throw new NavigationError(`Not a clone root: ${abs}`, [], { code: 'not-checkout', abs, exists: isDirectory(abs) });

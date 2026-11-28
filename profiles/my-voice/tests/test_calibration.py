@@ -259,6 +259,88 @@ class CalibrationTests(unittest.TestCase):
         self.assertEqual(self.profile.read_bytes(), default)
         self.assertTrue(self.author.read_bytes().endswith(b'Manual author note.\n'))
 
+    def test_fenced_definitions_do_not_shadow_real_definition_bytes_during_migration(self):
+        legacy, _, _ = self.legacy_profile()
+        real = b'  [ShArEd Example]: <references/drafts.md>  \r\n    "Confirmed title"  \r\n'
+        fake_source = b'````markdown\r\n```\r\n[shared example]: wrong-source.md\r\n````\r\n'
+        fake_author = b'~~~markdown\r\n[shared example]: wrong-author.md\r\n~~~\r\n'
+        text = legacy.replace('\n', '\r\n').encode().replace(
+            b'### Manual exception', fake_author + b'\r\n### Manual exception').replace(
+            b'[shared example]: references/drafts.md\r\n', fake_source + b'\r\n' + real)
+        self.profile.write_bytes(text)
+        revision = review(self.profile, {}, self.proposal)
+        apply(self.profile, self.proposal, revision)
+        self.assertIn(fake_source + b'\r\n' + real, self.profile.read_bytes())
+        author = self.author.read_bytes()
+        self.assertIn(fake_author, author)
+        self.assertNotIn(b'wrong-source.md', author)
+        self.assertTrue(author.endswith(real))
+
+    def test_custom_profile_cli_preserves_filename_and_checks_both_reviewed_targets(self):
+        legacy, _, _ = self.legacy_profile()
+        custom = self.profile.with_name('Personal Voice.md')
+        self.profile.rename(custom)
+        edits = self.input('edits.json', {})
+        drafted = self.cli('voice_profile.py', 'review', '--profile', custom, '--edits', edits, '--output', self.proposal)
+        self.assertEqual(drafted.returncode, 0, drafted.stderr)
+        proposal = json.loads(self.proposal.read_bytes())
+        self.assertEqual([row['path'] for row in proposal['files']],
+                         [str(custom.parent.resolve() / custom.name), str(self.author.parent.resolve() / self.author.name)])
+        self.assertEqual([row['base_sha256'] for row in proposal['files']], [sha256(legacy.encode()).hexdigest(), None])
+        approved = json.loads(drafted.stdout)['proposal_revision']
+        args = ('apply', '--profile', custom, '--proposal', self.proposal, '--approved', approved)
+
+        other = custom.with_name('Other Voice.md')
+        other.write_bytes(custom.read_bytes())
+        refused = self.cli('voice_profile.py', 'apply', '--profile', other, '--proposal', self.proposal, '--approved', approved)
+        self.assertEqual(refused.returncode, 2, refused.stderr)
+        self.assertIn('not for this profile', refused.stderr)
+        proposal['files'][1]['path'] = str(self.author.with_name('Unreviewed.md'))
+        altered = self.input('altered.json', proposal)
+        refused = self.cli('voice_profile.py', 'apply', '--profile', custom, '--proposal', altered,
+                           '--approved', sha256(altered.read_bytes()).hexdigest())
+        self.assertEqual(refused.returncode, 2, refused.stderr)
+        self.assertIn('not for this profile', refused.stderr)
+
+        for target, edited in [(custom, legacy.encode() + b'Manual edit.\n'), (self.author, b'Manual companion.\n')]:
+            target.write_bytes(edited)
+            refused = self.cli('voice_profile.py', *args)
+            self.assertEqual(refused.returncode, 2, refused.stderr)
+            self.assertIn(f'{target.name} changed since review', refused.stderr)
+            self.assertEqual(target.read_bytes(), edited)
+            if target == custom:
+                self.assertFalse(self.author.exists())
+                custom.write_bytes(legacy.encode())
+            else:
+                self.assertEqual(custom.read_bytes(), legacy.encode())
+                self.author.unlink()
+
+        applied = self.cli('voice_profile.py', *args)
+        self.assertEqual(applied.returncode, 0, applied.stderr)
+        self.assertEqual(custom.read_bytes(), proposal['files'][0]['result'].encode())
+        self.assertEqual(self.author.read_bytes(), proposal['files'][1]['result'].encode())
+        self.assertFalse(self.profile.exists())
+
+    def test_profile_path_cannot_collide_with_its_companion(self):
+        for target in (self.author, self.author.with_name('author-voice.md')):
+            with self.subTest(target=target.name), self.assertRaisesRegex(ValueError, 'must not collide'):
+                review(target, {}, self.proposal)
+        approved = review(self.profile, {}, self.proposal)
+        with self.assertRaisesRegex(ValueError, 'must not collide'):
+            apply(self.author, self.proposal, approved)
+        self.assertFalse(self.profile.exists() or self.author.exists())
+
+    def test_existing_hardlink_to_companion_is_rejected(self):
+        before = b'Existing companion.\n'
+        self.author.write_bytes(before)
+        other = self.profile.with_name('Custom Voice.md')
+        os.link(self.author, other)
+        with self.assertRaisesRegex(ValueError, 'must not collide'):
+            review(other, {}, self.proposal)
+        self.assertEqual(other.read_bytes(), before)
+        self.assertEqual(self.author.read_bytes(), before)
+        self.assertFalse(self.proposal.exists())
+
     def test_renamed_section_requires_review_and_standard_genre_evidence_moves_with_it(self):
         legacy, _, _ = self.legacy_profile()
         renamed = legacy.replace(LEGACY_HEADING, 'My writing preferences').replace('## Shared evidence',

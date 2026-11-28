@@ -52,6 +52,23 @@ test('GitLab distinguishes hard HTTP, network and timeout errors; soft calls ret
   assert.equal(await timeout.api('projects/x', { soft: true }), null);
 });
 
+test('GitLab diagnostics omit request details and unknown transport error text', async () => {
+  const privateValue = 'synthetic-request-value';
+  const target = `projects?filter=${privateValue}`;
+  for (const [code, request] of [
+    ['http', async () => new Response(null, { status: 403 })],
+    ['json', async () => new Response('{')],
+    ['network', async () => { throw new Error(privateValue, { cause: { code: privateValue } }); }],
+  ]) {
+    await assert.rejects(gitLabClient('git.one.test', { request }).api(target), error => {
+      assert.equal(error.problem.code, code);
+      assert.match(error.message, /git\.one\.test/);
+      assert.doesNotMatch(JSON.stringify([error.message, error.problem]), new RegExp(privateValue));
+      return true;
+    });
+  }
+});
+
 test('GitLab pagination keeps each explicit host and collects every page in order', async () => {
   const asked = [];
   for (const host of ['git.one.test', 'git.two.test']) {

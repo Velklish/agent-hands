@@ -16,12 +16,15 @@ export class GitLabError extends Error {
     }
     get status() { return this.problem.code === 'http' ? this.problem.status : undefined; }
 }
+const networkCodes = new Set(['ENOTFOUND', 'EAI_AGAIN', 'ECONNREFUSED', 'ECONNRESET', 'EHOSTUNREACH',
+    'ENETUNREACH', 'EPIPE', 'ETIMEDOUT', 'UND_ERR_CONNECT_TIMEOUT', 'UND_ERR_SOCKET']);
 export function gitLabClient(host, { token, timeoutMs = API_TIMEOUT_MS, request = fetch } = {}) {
     const origin = URL.parse(`https://${host}`);
     if (!origin || origin.host !== host.toLowerCase().replace(/:443$/, '') || origin.username || origin.password || origin.pathname !== '/' || origin.search || origin.hash) {
         throw new GitLabError('Expected a GitLab host, without a scheme or path', { code: 'host' });
     }
     const base = `${origin.origin}/api/v4/`;
+    const diagnosticHost = origin.host;
     async function api(pathname, { soft = false } = {}) {
         const url = URL.parse(pathname, base);
         if (!url?.href.startsWith(base))
@@ -40,13 +43,13 @@ export function gitLabClient(host, { token, timeoutMs = API_TIMEOUT_MS, request 
             if (isTimeout(e))
                 throw timeoutError();
             const causeCode = e instanceof Error && isRecord(e.cause) ? e.cause.code : undefined;
-            const detail = typeof causeCode === 'string' ? causeCode : e instanceof Error ? e.message : String(e);
+            const detail = typeof causeCode === 'string' && networkCodes.has(causeCode) ? causeCode : 'Request failed';
             throw new GitLabError(`Could not reach ${host}: ${detail}`, { code: 'network', timeout: false, detail });
         }
         if (!response.ok) {
             if (soft)
                 return null;
-            throw new GitLabError(`GitLab API ${response.status}: ${url.href}`, { code: 'http', status: response.status });
+            throw new GitLabError(`GitLab API ${response.status} from ${diagnosticHost}`, { code: 'http', status: response.status });
         }
         try {
             const json = await response.json();
@@ -57,7 +60,7 @@ export function gitLabClient(host, { token, timeoutMs = API_TIMEOUT_MS, request 
                 return null;
             if (isTimeout(error))
                 throw timeoutError();
-            throw new GitLabError(`Invalid JSON from GitLab: ${url.href}`, { code: 'json' });
+            throw new GitLabError(`Invalid JSON from GitLab at ${diagnosticHost}`, { code: 'json' });
         }
     }
     async function apiPaged(pathname, { soft = false } = {}) {

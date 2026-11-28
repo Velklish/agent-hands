@@ -1,10 +1,9 @@
 import { closeSync, lstatSync, openSync, readFileSync, realpathSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { parseArgs } from 'node:util';
-import { parseLayout, readLayoutState, runRepositoryCommand, type LayoutPlan, type NavigationOptions,
+import { applyLayout, parseLayout, readLayoutState, runRepositoryCommand, type LayoutPlan, type NavigationOptions,
   planWorkspaceHooks, applyWorkspaceHooks, inspectWorkspaceHookOperation, inspectWorkspaceHookOwnership, recoverWorkspaceHooks,
   migrateWorkspaceHookState, type WorkspaceHookBatch, type WorkspaceHookInput, type WorkspaceHookScope, type WorkspaceHookReconciliation } from 'agent-hands';
-import { applyLayoutWithOwnership } from './layout/engine.js';
 
 const usage = `agent-hands plan --config FILE
 agent-hands apply --config FILE --state FILE
@@ -47,22 +46,31 @@ async function apply(plan: LayoutPlan, file: string, config: string) {
   let fd: number | undefined = openSync(lock, 'wx', 0o600);
   let committed = false;
   try {
-    const stat = lstatSync(state, { throwIfNoEntry: false });
-    let previous;
-    if (stat) {
+    const readOwnership = () => {
+      const stat = lstatSync(state, { throwIfNoEntry: false });
+      if (!stat) return null;
       if (!stat.isFile() || stat.nlink !== 1) throw Error('Expected a regular ownership file');
-      const saved = json(state);
+      return { bytes: readFileSync(state), mode: stat.mode };
+    };
+    const original = readOwnership();
+    let previous;
+    if (original) {
+      const saved: unknown = JSON.parse(original.bytes.toString('utf8'));
       if (!record(saved) || saved.root !== root || !record(saved.state)) throw Error('Invalid ownership file for this workspace');
       previous = readLayoutState(saved.state);
     }
-    const result = await applyLayoutWithOwnership(plan, previous, next => {
+    const result = await applyLayout(plan, previous, { publishOwnership: next => {
       writeFileSync(fd!, JSON.stringify({root,state:next})+'\n');
       const written = fd!;
       fd = undefined;
       closeSync(written);
+      const current = readOwnership();
+      if (original === null ? current !== null : !current || original.mode !== current.mode || !original.bytes.equals(current.bytes)) {
+        throw Error('Ownership file changed during layout apply');
+      }
       renameSync(lock,state);
       committed = true;
-    });
+    } });
     return {written:result.written,updated:result.updated,removed:result.removed};
   } finally {
     if (fd !== undefined) closeSync(fd);

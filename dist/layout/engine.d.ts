@@ -102,9 +102,9 @@ export interface LayoutChangeSet {
 }
 export interface LayoutApplyOptions {
     stage?: (changes: LayoutChangeSet) => void | Promise<void>;
+    publishOwnership?: (state: LayoutState) => void | Promise<void>;
 }
 export declare function prepare(value: unknown, select: (target: unknown) => LayoutAdapter): LayoutPlan;
 export declare function readLayoutState(value: unknown): LayoutState;
 export declare function applyLayout(plan: LayoutPlan, previous?: LayoutState, options?: LayoutApplyOptions): Promise<LayoutResult>;
-export declare function applyLayoutWithOwnership(plan: LayoutPlan, previous: LayoutState | undefined, publish: (state: LayoutState) => void): Promise<LayoutResult>;
 export {};

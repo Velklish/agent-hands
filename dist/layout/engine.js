@@ -1,5 +1,5 @@
 import path from 'node:path';
-import { lstatSync, readFileSync, rmSync } from 'node:fs';
+import { lstatSync, readFileSync } from 'node:fs';
 import { fields, preparedServer, serverFields, stringList } from './stdio.js';
 import { copyEntries, Writer } from './writer.js';
 import { sha256, toPosix } from './fs.js';
@@ -324,19 +324,18 @@ export function readLayoutState(value) {
     }
     return { ...(target === undefined ? {} : { target }), files: ownedFiles, serverKeys: ownedKeys, createdMcp: created, ...(resets && { agentResets: resets }) };
 }
-export function applyLayout(plan, previous, options) {
-    return apply(plan, previous, options);
-}
-export function applyLayoutWithOwnership(plan, previous, publish) {
-    return apply(plan, previous, undefined, publish);
-}
-async function apply(plan, previous = { files: {} }, options, publish) {
+export async function applyLayout(plan, previous = { files: {} }, options) {
     const application = applications.get(plan);
     if (!application)
         throw new Error('Expected a plan returned by planLayout');
-    const requestedStage = options === undefined ? undefined : fields(options, 'layout apply options', ['stage']).stage;
+    const settings = options === undefined ? {} : fields(options, 'layout apply options', ['stage', 'publishOwnership']);
+    const { stage: requestedStage, publishOwnership } = settings;
     if (requestedStage !== undefined && typeof requestedStage !== 'function')
         throw new TypeError('Expected a layout stage callback');
+    if (publishOwnership !== undefined && typeof publishOwnership !== 'function')
+        throw new TypeError('Expected an ownership publisher');
+    if (requestedStage && publishOwnership)
+        throw new TypeError('Choose layout staging or ownership publication');
     const { root, entries, mcp, adapter, scope, rulesMode, policy, resets } = application;
     if (!lstatSync(root, { throwIfNoEntry: false })?.isDirectory())
         throw new Error(`Expected a regular workspace root: ${root}`);
@@ -456,10 +455,11 @@ async function apply(plan, previous = { files: {} }, options, publish) {
     const removed = await writer.transaction(extra, async () => {
         const removed = writer.apply(assertCurrent, atomic);
         for (const rel of erased)
-            rmSync(path.join(root, rel));
-        publish?.(nextState(writer.files));
+            writer.removeOutput(path.join(root, rel));
+        if (publishOwnership)
+            await publishOwnership(nextState(writer.files));
         return [...removed, ...erased];
-    }, { atomic });
+    }, { atomic, checkRollbackPath: publishOwnership ? rel => { destination(root, rel); } : undefined });
     return { state: nextState(writer.files), written: writer.written, updated: writer.updated, removed, diagnostics };
 }
 function planMcp(root, mcp, previous, created, policy, target, diagnostics) {

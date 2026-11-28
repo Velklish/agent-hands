@@ -4,9 +4,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 
-const pendingRefusal = 'Pending operation must refuse re-entry with the unfinished-operation diagnostic';
+const pendingRefusal = 'Pending operation unexpectedly returned successfully';
 const detects = (result, expected) => result.status === 1 && result.stderr.includes(expected);
-assert.equal(detects({status:1,stderr:'AssertionError: unrelated fixture failure'},pendingRefusal),false);
 
 const root = fs.mkdtempSync(path.join(os.tmpdir(),'planner-mutations-'));
 try {
@@ -45,6 +44,15 @@ try {
     const target = path.join(root,module), original = fs.readFileSync(target,'utf8');
     const invoke = () => spawnSync(process.execPath,[suite],{cwd:root,encoding:'utf8'});
     assert.equal(original.split(from).length,2); assert.equal(invoke().status,0);
+    if (expected === pendingRefusal) {
+      const unrelated = 'unrelated fixture failure inside commitHookOperation';
+      fs.writeFileSync(target,original.replace(from,
+        `    if (snapshot(path.join(scope.directory,'pending.json')) !== null) process.getBuiltinModule('node:assert/strict').fail(${JSON.stringify(unrelated)});\n${from}`));
+      const control = invoke();
+      assert.equal(control.status,1,control.stderr);
+      assert.ok(control.stderr.includes(`AssertionError [ERR_ASSERTION]: ${unrelated}`),control.stderr);
+      assert.equal(detects(control,pendingRefusal),false,control.stderr);
+    }
     fs.writeFileSync(target,original.replace(from,to));
     const result = invoke(); assert.ok(detects(result,expected),`${reason}: ${result.stderr}`);
     fs.writeFileSync(target,original); console.log('Killed:',reason);

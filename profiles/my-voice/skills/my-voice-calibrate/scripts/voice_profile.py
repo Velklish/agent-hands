@@ -55,27 +55,46 @@ def edit_profile(text, edits):
     return text
 
 
+def path_key(path):
+    # A missing leaf has no inode to compare on case-insensitive filesystems.
+    return normalize('NFC', str(path.resolve())).casefold()
+
+
 def paths_for(path):
-    if path.name != 'SKILL.md':
-        raise ValueError('Select the default profile named SKILL.md')
-    return path, path.with_name(AUTHOR_NAME)
+    author = path.with_name(AUTHOR_NAME)
+    collision = path_key(path) == path_key(author)
+    if not collision:
+        try:
+            collision = path.samefile(author)
+        except FileNotFoundError:
+            pass
+    if collision:
+        raise ValueError(f'The profile path must not collide with its {AUTHOR_NAME} companion')
+    return path, author
 
 
-def split_legacy(text, title):
-    headings, offset, fence = [], 0, None
+def outside_fences(text):
+    # Mask code without shifting offsets into the original Markdown.
+    visible, fence = [], None
     for line in text.splitlines(keepends=True):
-        stripped = line.rstrip('\r\n')
-        marker = re.match(r'^ {0,3}(`{3,}|~{3,})(.*)$', stripped)
+        marker = re.match(r'^ {0,3}(`{3,}|~{3,})(.*)$', line.rstrip('\r\n'))
+        hidden = marker is not None or fence is not None
         if marker:
             marks, rest = marker.groups()
             if fence is None:
                 fence = marks
             elif marks.startswith(fence) and not rest.strip():
                 fence = None
-        elif fence is None:
-            heading = re.match(r'^ {0,3}(#{1,6})[ \t]+(.+?)\s*#*\s*$', stripped)
-            if heading:
-                headings.append((offset, len(heading[1]), heading[2]))
+        visible.append(re.sub(r'[^\r\n]', ' ', line) if hidden else line)
+    return ''.join(visible)
+
+
+def split_legacy(text, title):
+    headings, offset = [], 0
+    for line in outside_fences(text).splitlines(keepends=True):
+        heading = re.match(r'^ {0,3}(#{1,6})[ \t]+(.+?)\s*#*\s*$', line.rstrip('\r\n'))
+        if heading:
+            headings.append((offset, len(heading[1]), heading[2]))
         offset += len(line)
     matches = [i for i, (_, _, name) in enumerate(headings) if name == title]
     if len(matches) != 1:
@@ -106,19 +125,21 @@ def split_legacy(text, title):
         suffix = text[end:evidence_start] + shared + text[evidence_end:]
     default = text[:start] + AUTHOR_RULE + newline * 2 + suffix
     # Both files retain the same directory. Copy only reference definitions used across the split.
-    definition = re.compile(r'^ {0,3}\[([^\]\r\n]+)\]:[^\r\n]*(?:\r?\n[ \t]+[^\r\n]+)*', re.M)
+    definition = re.compile(r'^ {0,3}\[([^\]\r\n]+)\]:[^\r\n]*'
+                            r'(?:\r?\n[ \t]+[^ \t\r\n][^\r\n]*)*(?:\r?\n|$)', re.M)
     def label(value):
         return ' '.join(value.casefold().split())
     def with_references(body, other):
-        own = {label(match[1]) for match in definition.finditer(body)}
-        uses = {label(value) for value in re.findall(r'\[([^\]\r\n]+)\](?![(:])', body)}
+        visible = outside_fences(body)
+        own = {label(match[1]) for match in definition.finditer(visible)}
+        uses = {label(value) for value in re.findall(r'\[([^\]\r\n]+)\](?![(:])', visible)}
         needed = []
-        for match in definition.finditer(other):
+        for match in definition.finditer(outside_fences(other)):
             name = label(match[1])
             if name in uses - own:
-                needed.append(match[0])
+                needed.append(other[match.start():match.end()])
                 own.add(name)
-        return body + (newline * 2 + newline.join(needed) + newline if needed else '')
+        return body + (newline * 2 + ''.join(needed) if needed else '')
     return with_references(default, author), with_references(author, default)
 
 
@@ -147,9 +168,7 @@ def profile_diff(target, before, result):
 
 def review(path, edits, output, legacy_heading=None):
     targets = paths_for(path)
-    # A missing leaf has no inode to compare on case-insensitive filesystems.
-    key = lambda item: normalize('NFC', str(item.resolve())).casefold()
-    if any(key(target) == key(output) for target in targets):
+    if any(path_key(target) == path_key(output) for target in targets):
         raise ValueError('The proposal output must be separate from the profile files')
     if not isinstance(edits, dict) or set(edits) - set(SECTIONS) or any(not isinstance(value, list) for value in edits.values()):
         raise ValueError('Provide exact edits in communication and/or author arrays')
@@ -209,7 +228,7 @@ def apply(path, proposal_path, approved):
                    for row, target in zip(proposal['files'], targets))):
         raise ValueError('The proposal is not for this profile')
     rows = proposal['files']
-    with profile_lock(path), ExitStack() as stack:
+    with profile_lock(targets[1]), ExitStack() as stack:
         before = [read_profile(target) for target in targets]
         for target, base, row in zip(targets, before, rows):
             if row['base_sha256'] != (None if base is None else digest(base)):
@@ -260,7 +279,7 @@ def main(argv=None):
     save.add_argument('--proposal', type=Path, required=True, help='Private proposal created by review')
     save.add_argument('--approved', required=True, help='SHA-256 of the exact proposal the user approved')
     for subcommand in (draft, save):
-        subcommand.add_argument('--profile', type=Path, required=True, help='Explicit local default SKILL.md next to AUTHOR-VOICE.md')
+        subcommand.add_argument('--profile', type=Path, required=True, help='Explicit local default profile next to AUTHOR-VOICE.md')
     args = parser.parse_args(argv)
     path = args.profile.parent.resolve() / args.profile.name
     try:

@@ -1,5 +1,5 @@
 import path from 'node:path';
-import { lstatSync, readFileSync, rmSync } from 'node:fs';
+import { lstatSync, readFileSync } from 'node:fs';
 import { fields, preparedServer, serverFields, stringList, type ServerEntry } from './stdio.js';
 import { copyEntries, Writer } from './writer.js';
 import { sha256, toPosix } from './fs.js';
@@ -48,7 +48,10 @@ export interface LayoutChangeSet {
   readonly diagnostics: readonly LayoutDiagnostic[];
   assertCurrent(): void;
 }
-export interface LayoutApplyOptions { stage?: (changes: LayoutChangeSet) => void | Promise<void> }
+export interface LayoutApplyOptions {
+  stage?: (changes: LayoutChangeSet) => void | Promise<void>;
+  publishOwnership?: (state: LayoutState) => void | Promise<void>;
+}
 interface Application {
   adapter: LayoutAdapter; root: string; entries: LayoutFile[]; checkSources: () => void;
   mcp?: McpDocument; resets?: McpDocument & {entry:unknown}; policy: LayoutMcpPolicy; scope: NonNullable<LayoutInput['scope']>; diagnostics: LayoutDiagnostic[];
@@ -327,20 +330,14 @@ export function readLayoutState(value: unknown): LayoutState {
   return { ...(target === undefined ? {} : { target }), files: ownedFiles, serverKeys: ownedKeys, createdMcp: created, ...(resets && {agentResets:resets}) };
 }
 
-export function applyLayout(plan: LayoutPlan, previous?: LayoutState, options?: LayoutApplyOptions): Promise<LayoutResult> {
-  return apply(plan, previous, options);
-}
-
-export function applyLayoutWithOwnership(plan: LayoutPlan, previous: LayoutState | undefined, publish: (state: LayoutState) => void) {
-  return apply(plan, previous, undefined, publish);
-}
-
-async function apply(plan: LayoutPlan, previous: LayoutState = { files: {} }, options?: LayoutApplyOptions,
-  publish?: (state: LayoutState) => void): Promise<LayoutResult> {
+export async function applyLayout(plan: LayoutPlan, previous: LayoutState = { files: {} }, options?: LayoutApplyOptions): Promise<LayoutResult> {
   const application = applications.get(plan);
   if (!application) throw new Error('Expected a plan returned by planLayout');
-  const requestedStage = options === undefined ? undefined : fields(options,'layout apply options',['stage']).stage;
+  const settings = options === undefined ? {} : fields(options, 'layout apply options', ['stage', 'publishOwnership']);
+  const { stage: requestedStage, publishOwnership } = settings;
   if (requestedStage !== undefined && typeof requestedStage !== 'function') throw new TypeError('Expected a layout stage callback');
+  if (publishOwnership !== undefined && typeof publishOwnership !== 'function') throw new TypeError('Expected an ownership publisher');
+  if (requestedStage && publishOwnership) throw new TypeError('Choose layout staging or ownership publication');
   const { root, entries, mcp, adapter, scope, rulesMode, policy, resets } = application;
   if (!lstatSync(root, { throwIfNoEntry: false })?.isDirectory()) throw new Error(`Expected a regular workspace root: ${root}`);
   application.checkSources();
@@ -431,10 +428,10 @@ async function apply(plan: LayoutPlan, previous: LayoutState = { files: {} }, op
   const atomic = { paths: securePaths, restoreOriginalMode: true };
   const removed = await writer.transaction(extra, async () => {
     const removed = writer.apply(assertCurrent, atomic);
-    for (const rel of erased) rmSync(path.join(root, rel));
-    publish?.(nextState(writer.files));
+    for (const rel of erased) writer.removeOutput(path.join(root, rel));
+    if (publishOwnership) await publishOwnership(nextState(writer.files));
     return [...removed, ...erased];
-  }, { atomic });
+  }, { atomic, checkRollbackPath: publishOwnership ? rel => { destination(root, rel); } : undefined });
   return { state: nextState(writer.files), written: writer.written, updated: writer.updated, removed, diagnostics };
 }
 

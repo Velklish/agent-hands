@@ -165,7 +165,15 @@ const state=path.resolve(process.argv.at(-1));
 const {openSync,writeFileSync,renameSync}=fs;
 let lock;
 fs.openSync=(file,...args)=>{const fd=openSync(file,...args);if(file===state+'.lock')lock=fd;return fd;};
-fs.writeFileSync=(file,...args)=>{if(process.env.AH_FAIL==='write' && file===lock)throw Error('ownership write failed');return writeFileSync(file,...args);};
+fs.writeFileSync=(file,...args)=>{
+  if(file===lock){
+    if(process.env.AH_FAIL==='state')writeFileSync(state,'concurrent ownership');
+    if(process.env.AH_CHANGE==='bytes')writeFileSync(process.env.AH_OUTPUT,'manual output');
+    if(process.env.AH_CHANGE==='mode')fs.chmodSync(process.env.AH_OUTPUT,0o600);
+    if(process.env.AH_FAIL==='write')throw Error('ownership write failed');
+  }
+  return writeFileSync(file,...args);
+};
 fs.renameSync=(from,to)=>{if(from===state+'.lock' && to===state)throw Error('ownership rename failed');return renameSync(from,to);};
 syncBuiltinESMExports();`);
   for (const failure of ['write','rename']) {
@@ -188,9 +196,21 @@ syncBuiltinESMExports();`);
     const select=rules=>write(config,JSON.stringify({root,target:'cursor',rules,skills:[{name:'sample',dirAbs:skill}],servers:[],subagents:[]}));
     select([source,retired]);
     const args=['node_modules/agent-hands/bin/agent-hands.js','apply','--config',config,'--state',state];
-    const fail=()=>assert.throws(()=>execFileSync(process.execPath,['--import','./fail-layout-state.mjs',...args],
-      {cwd:project,env:{...env,AH_FAIL:failure},stdio:['ignore','pipe','pipe']}),
-      error=>error.status===1 && error.stderr.toString().includes(`ownership ${failure} failed`));
+    const inject=(kind, diagnostic, change)=>assert.throws(()=>execFileSync(process.execPath,['--import','./fail-layout-state.mjs',...args],
+      {cwd:project,env:{...env,AH_FAIL:kind,...(change && {AH_CHANGE:change,AH_OUTPUT:output})},stdio:['ignore','pipe','pipe']}),
+      error=>error.status===1 && error.stderr.toString().includes(diagnostic));
+    const fail=()=>inject(failure,`ownership ${failure} failed`);
+    if (failure==='write') {
+      inject('write','.agents/rules/cursor/0001.md','bytes');
+      assert.equal(read(output),'manual output');
+      assert.equal(fs.existsSync(removed),false);
+      assert.equal(fs.existsSync(state),false);
+      fs.unlinkSync(output);
+      inject('state','Ownership file changed during layout apply');
+      assert.equal(read(state),'concurrent ownership');
+      assert.equal(fs.existsSync(output),false);
+      fs.unlinkSync(state);
+    }
     fail();
     for (const file of [state,state+'.lock',output,removed,copied]) assert.equal(fs.existsSync(file),false,file);
     fs.mkdirSync(path.dirname(output),{recursive:true});
@@ -217,6 +237,21 @@ syncBuiltinESMExports();`);
     assert.equal(read(copied),'mode witness');
     assert.equal(fs.statSync(copied).mode,copiedMode);
     assert.equal(fs.existsSync(state+'.lock'),false);
+    if (failure==='write') {
+      inject('state','Ownership file changed during layout apply');
+      assert.equal(read(state),'concurrent ownership');
+      assert.equal(read(output),'first');
+      assert.equal(read(removed),'retire on update');
+      write(state,before);
+      if (process.platform!=='win32') {
+        inject('write','.agents/rules/cursor/0001.md','mode');
+        assert.equal(read(output),'second');
+        assert.equal(fs.statSync(output).mode & 0o777,0o600);
+        assert.equal(read(state),before);
+        write(output,'first');
+        fs.chmodSync(output,mode);
+      }
+    }
     node(...args);
     assert.equal(read(output),'second');
     assert.equal(fs.existsSync(removed),false);
