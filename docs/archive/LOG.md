@@ -15,3 +15,4 @@ An `—` outcome means that `result.md` did not name one. An `—` commit means 
 - <a id="ah-9"></a>`AH-9-clarify-git-failures` · 2026-11-28 · completed · — · Distinguish local Git, fetch and GitLab response failures
 - <a id="ah-10"></a>`AH-10-strengthen-voice-collector-tests` · 2026-11-28 · completed · — · Make voice collector tests catch worker-limit and payload regressions
 - <a id="ah-11"></a>`AH-11-verify-production-hook-path` · 2026-11-28 · completed · — · Verify production hook delivery and retire the test-only path
+- <a id="ah-12"></a>`AH-12-sync-package-reference` · 2026-11-28 · completed · — · Keep the package reference and release version in sync
