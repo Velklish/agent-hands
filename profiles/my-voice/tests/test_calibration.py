@@ -332,6 +332,22 @@ class CalibrationTests(unittest.TestCase):
         self.assertEqual(self.profile.read_bytes(), default + pointer + sample + heading + live)
         self.assertEqual(self.author.read_bytes(), intro + draft + b'\r\n\r\n' + live)
 
+    def test_reference_after_closed_html_comment_keeps_its_destination(self):
+        default = b'# Personal voice\r\n\r\nReply briefly.\r\n\r\n'
+        draft = f'## {LEGACY_HEADING}\r\n\r\nRead [guide] and [other].\r\n\r\n'.encode()
+        prefix = b'## Shared evidence\r\n\r\n<!-- Approved references -->\r\n'
+        guide = b'[guide]: references/approved.md\r\n'
+        comment = b'<!-- A note\r\n[other]: references/obsolete.md\r\n-->\r\n'
+        other = b'[other]: references/other-approved.md\r\n'
+        self.profile.write_bytes(default + draft + prefix + guide + comment + other)
+        apply(self.profile, self.proposal, review(self.profile, {}, self.proposal))
+
+        pointer = (b"For drafts or revisions in the user's voice only, load `AUTHOR-VOICE.md` beside this file. "
+                   b'Do not load it for ordinary replies.\r\n\r\n')
+        intro = AUTHOR_TEMPLATE.read_text(encoding='utf-8').split('## ', 1)[0].replace('\n', '\r\n').encode()
+        self.assertEqual(self.profile.read_bytes(), default + pointer + prefix + guide + comment + other)
+        self.assertEqual(self.author.read_bytes(), intro + draft + b'\r\n\r\n' + guide + other)
+
     def test_genre_and_warning_migration_leaves_fenced_examples_byte_for_byte(self):
         default = b'# Personal voice\r\n\r\nReply briefly.\r\n\r\n'
         draft = f'## {LEGACY_HEADING}\r\n\r\nWrite short letters.\r\n\r\n'.encode()

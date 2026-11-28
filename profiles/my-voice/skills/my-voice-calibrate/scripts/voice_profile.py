@@ -73,13 +73,16 @@ def paths_for(path):
     return path, author
 
 
-def outside_fences(text):
-    # Mask code without shifting offsets into the original Markdown.
-    visible, fence = [], None
+def visible_markdown(text):
+    # Mask fenced code and comments without shifting offsets into the source.
+    visible, fence, comment = [], None, False
     for line in text.splitlines(keepends=True):
         marker = re.match(r'^ {0,3}(`{3,}|~{3,})(.*)$', line.rstrip('\r\n'))
         hidden = marker is not None or fence is not None
-        if marker:
+        if comment or (fence is None and re.match(r'^ {0,3}<!--', line)):
+            hidden = True
+            comment = '-->' not in line
+        elif marker:
             marks, rest = marker.groups()
             if fence is None:
                 fence = marks
@@ -91,7 +94,7 @@ def outside_fences(text):
 
 def split_legacy(text, title):
     headings, offset = [], 0
-    for line in outside_fences(text).splitlines(keepends=True):
+    for line in visible_markdown(text).splitlines(keepends=True):
         heading = re.match(r'^ {0,3}(#{1,6})[ \t]+(.+?)\s*#*\s*$', line.rstrip('\r\n'))
         if heading:
             headings.append((offset, len(heading[1]), heading[2]))
@@ -112,7 +115,7 @@ def split_legacy(text, title):
         evidence_start, level, _ = headings[evidence]
         evidence_end = next((offset for offset, depth, _ in headings[evidence + 1:] if depth <= level), len(text))
         shared = text[evidence_start:evidence_end]
-        visible = outside_fences(shared)
+        visible = visible_markdown(shared)
         moved = []
         genre = re.search(r'^- Genre-specific evidence and limits:[^\r\n]*'
                           r'(?:\r?\n[ \t]+[^ \t\r\n][^\r\n]*)*(?:\r?\n|$)', visible, re.M)
@@ -165,11 +168,11 @@ def split_legacy(text, title):
     def label(value):
         return ' '.join(value.casefold().split())
     def with_references(body, other):
-        visible = outside_fences(body)
+        visible = visible_markdown(body)
         own = {label(match[1]) for match in definitions(visible)}
         uses = {label(value) for value in re.findall(r'\[([^\]\r\n]+)\](?![(:])', visible)}
         needed = []
-        for match in definitions(outside_fences(other)):
+        for match in definitions(visible_markdown(other)):
             name = label(match[1])
             if name in uses - own:
                 needed.append(other[match.start():match.end()])
