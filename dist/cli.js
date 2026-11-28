@@ -1,4 +1,4 @@
-import { closeSync, lstatSync, openSync, readFileSync, realpathSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
+import { closeSync, linkSync, lstatSync, openSync, readFileSync, realpathSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { parseArgs } from 'node:util';
 import { applyLayout, parseLayout, readLayoutState, runRepositoryCommand, planWorkspaceHooks, applyWorkspaceHooks, inspectWorkspaceHookOperation, inspectWorkspaceHookOwnership, recoverWorkspaceHooks, migrateWorkspaceHookState } from 'agent-hands';
@@ -44,7 +44,7 @@ async function apply(plan, file, config) {
         throw Error('Select a separate trusted ownership file outside the workspace');
     const lock = state + '.lock';
     let fd = openSync(lock, 'wx', 0o600);
-    let committed = false;
+    let lockMoved = false;
     try {
         const readOwnership = () => {
             const stat = lstatSync(state, { throwIfNoEntry: false });
@@ -71,8 +71,20 @@ async function apply(plan, file, config) {
                 if (original === null ? current !== null : !current || original.mode !== current.mode || !original.bytes.equals(current.bytes)) {
                     throw Error('Ownership file changed during layout apply');
                 }
-                renameSync(lock, state);
-                committed = true;
+                if (original) {
+                    renameSync(lock, state);
+                    lockMoved = true;
+                }
+                else {
+                    try {
+                        linkSync(lock, state);
+                    }
+                    catch (error) {
+                        if (error.code === 'EEXIST')
+                            throw Error('Ownership file changed during layout apply', { cause: error });
+                        throw error;
+                    }
+                }
             } });
         return { written: result.written, updated: result.updated, removed: result.removed };
     }
@@ -80,7 +92,7 @@ async function apply(plan, file, config) {
         if (fd !== undefined)
             closeSync(fd);
         // After rename the lock name is free for the next invocation.
-        if (!committed)
+        if (!lockMoved)
             unlinkSync(lock);
     }
 }

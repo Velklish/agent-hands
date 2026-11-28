@@ -235,11 +235,12 @@ test('fresh reports a timed-out checkout probe for directory and named targets',
   const dir = seed(path.join(root, 'repos/team/project'));
   const calls = [];
   const spawnSync = childProcess.spawnSync;
+  let probe = { status: null, stdout: '', stderr: '', error: Object.assign(new Error('synthetic'), { code: 'ETIMEDOUT' }) };
   t.mock.method(childProcess, 'spawnSync', (exe, args, options) => {
     assert.notEqual(args[2], 'fetch', 'fresh must stop at a failed checkout probe');
     if (args[2] !== 'rev-parse' || args[3] !== '--show-toplevel') return spawnSync(exe, args, options);
     calls.push([args, options.timeout]);
-    return { status: null, stdout: '', stderr: '', error: Object.assign(new Error('synthetic'), { code: 'ETIMEDOUT' }) };
+    return probe;
   });
   syncBuiltinESMExports();
   t.after(() => { t.mock.restoreAll(); syncBuiltinESMExports(); });
@@ -249,7 +250,12 @@ test('fresh reports a timed-out checkout probe for directory and named targets',
       problem: { code: 'local-timeout', abs: dir, command: 'rev-parse', timeoutMs: 5000 },
     });
   }
-  assert.deepEqual(calls, Array.from({ length: 2 }, () => [['-C', dir, 'rev-parse', '--show-toplevel'], 5000]));
+  probe = { status: null, stdout: '', stderr: '', signal: 'SIGSEGV' };
+  await assert.rejects(nav.fresh('.'), {
+    message: /terminated with SIGSEGV/,
+    problem: { code: 'git-probe-terminated', abs: dir, signal: 'SIGSEGV' },
+  });
+  assert.deepEqual(calls, Array.from({ length: 3 }, () => [['-C', dir, 'rev-parse', '--show-toplevel'], 5000]));
 });
 
 test('offline, empty, ambiguous and inconsistent search outcomes are distinct', async (t) => {

@@ -13,7 +13,7 @@ export function gitRun(args, { auth, timeoutMs = GIT_NET_TIMEOUT_MS, inherit = f
     });
 }
 export const gitOutput = (r) => r.status === 0 ? (r.stdout ?? '').trim() : null;
-export const timedOut = (r) => r?.error?.code === 'ETIMEDOUT' || (!!r?.signal && r.status === null);
+export const timedOut = (r) => r?.error?.code === 'ETIMEDOUT';
 export function gitError(r, auth, full = true) {
     const stderr = String(r.stderr ?? '').trim();
     const text = (full ? stderr : stderr.split(/\r?\n/).map((line) => line.trim()).filter(Boolean).at(-1))

@@ -112,21 +112,29 @@ def split_legacy(text, title):
         evidence_start, level, _ = headings[evidence]
         evidence_end = next((offset for offset, depth, _ in headings[evidence + 1:] if depth <= level), len(text))
         shared = text[evidence_start:evidence_end]
-        genre = re.search(r'^- Genre-specific evidence and limits:[^\r\n]*(?:\r?\n[ \t]+[^\r\n]+)*\r?\n?', shared, re.M)
+        visible = outside_fences(shared)
+        moved = []
+        genre = re.search(r'^- Genre-specific evidence and limits:[^\r\n]*'
+                          r'(?:\r?\n[ \t]+[^ \t\r\n][^\r\n]*)*(?:\r?\n|$)', visible, re.M)
         if genre:
-            author += newline + '## Language and evidence' + newline * 2 + genre[0]
-            shared = shared[:genre.start()] + shared[genre.end():]
+            moved.append((genre.start(), genre.end(), ''))
         default_warning = '- Do not extrapolate a style to a language or genre that lacks evidence. Follow the current request and ordinary audience conventions there.'
-        if default_warning in shared.splitlines():
-            shared = shared.replace(default_warning, '- Do not extrapolate preferences to a language that lacks evidence.', 1)
-            if not genre:
-                author += newline + '## Language and evidence' + newline * 2
-            author += default_warning + newline
+        warning = re.search(r'^' + re.escape(default_warning) + r'(\r?\n|$)', visible, re.M)
+        if warning:
+            moved.append((warning.start(), warning.end(),
+                          '- Do not extrapolate preferences to a language that lacks evidence.' + warning[1]))
+        if moved:
+            moved.sort()
+            author += newline + '## Language and evidence' + newline * 2
+            author += ''.join(shared[start:stop] for start, stop, _ in moved)
+            for start, stop, replacement in reversed(moved):
+                shared = shared[:start] + replacement + shared[stop:]
         suffix = text[end:evidence_start] + shared + text[evidence_end:]
     default = text[:start] + AUTHOR_RULE + newline * 2 + suffix
     # Both files retain the same directory. Copy only reference definitions used across the split.
     definition = re.compile(r'^ {0,3}\[([^\]\r\n]+)\]:[^\r\n]*'
-                            r'(?:\r?\n[ \t]+[^ \t\r\n][^\r\n]*)*(?:\r?\n|$)', re.M)
+                            r'(?:\r?\n(?! {0,3}\[[^\]\r\n]+\]:)[ \t]+[^ \t\r\n][^\r\n]*)*'
+                            r'(?:\r?\n|$)', re.M)
     def label(value):
         return ' '.join(value.casefold().split())
     def with_references(body, other):

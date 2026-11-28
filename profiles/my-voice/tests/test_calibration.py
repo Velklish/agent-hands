@@ -276,6 +276,46 @@ class CalibrationTests(unittest.TestCase):
         self.assertNotIn(b'wrong-source.md', author)
         self.assertTrue(author.endswith(real))
 
+    def test_adjacent_indented_definitions_are_copied_individually_with_their_titles(self):
+        default = b'# Personal voice\r\n\r\nReply briefly.\r\n\r\n'
+        draft = (f'## {LEGACY_HEADING}\r\n\r\n'
+                 'Read [needed] and [also needed].\r\n\r\n').encode()
+        first = b'   [needed]: <references/a.md>  \r\n    "Exact title"  \r\n'
+        second = b' [also needed]: references/b.md\r\n'
+        evidence = (b'## Shared evidence\r\n\r\n'
+                    b'```markdown\r\n[needed]: wrong-fenced-target.md\r\n```\r\n\r\n'
+                    b'[unneeded one]: references/private-a.md\r\n' + first +
+                    b'  [unneeded two]: references/private-b.md\r\n' + second)
+        self.profile.write_bytes(default + draft + evidence)
+        apply(self.profile, self.proposal, review(self.profile, {}, self.proposal))
+
+        pointer = (b"For drafts or revisions in the user's voice only, load `AUTHOR-VOICE.md` beside this file. "
+                   b'Do not load it for ordinary replies.\r\n\r\n')
+        author_intro = AUTHOR_TEMPLATE.read_text(encoding='utf-8').split('## ', 1)[0].replace('\n', '\r\n').encode()
+        self.assertEqual(self.profile.read_bytes(), default + pointer + evidence)
+        self.assertEqual(self.author.read_bytes(), author_intro + draft + b'\r\n\r\n' + first + second)
+
+    def test_genre_and_warning_migration_leaves_fenced_examples_byte_for_byte(self):
+        default = b'# Personal voice\r\n\r\nReply briefly.\r\n\r\n'
+        draft = f'## {LEGACY_HEADING}\r\n\r\nWrite short letters.\r\n\r\n'.encode()
+        heading = b'## Language and evidence\r\n\r\n'
+        warning = (b'- Do not extrapolate a style to a language or genre that lacks evidence. '
+                   b'Follow the current request and ordinary audience conventions there.')
+        example = (b'~~~markdown\r\n- Genre-specific evidence and limits: fictitious.\r\n'
+                   b'  Fictitious continuation.\r\n' + warning + b'\r\n~~~\r\n\r\n')
+        genre = b'- Genre-specific evidence and limits: letters only.  \r\n  Keep this exact continuation.  \r\n'
+        language = b'- Profile languages: English.\r\n'
+        suffix = b'\r\n## Other preferences\r\n\r\nKeep this note.\r\n'
+        self.profile.write_bytes(default + draft + heading + example + genre + language + warning + b'\n' + suffix)
+        apply(self.profile, self.proposal, review(self.profile, {}, self.proposal))
+
+        pointer = (b"For drafts or revisions in the user's voice only, load `AUTHOR-VOICE.md` beside this file. "
+                   b'Do not load it for ordinary replies.\r\n\r\n')
+        shortened = b'- Do not extrapolate preferences to a language that lacks evidence.\n'
+        author_intro = AUTHOR_TEMPLATE.read_text(encoding='utf-8').split('## ', 1)[0].replace('\n', '\r\n').encode()
+        self.assertEqual(self.profile.read_bytes(), default + pointer + heading + example + language + shortened + suffix)
+        self.assertEqual(self.author.read_bytes(), author_intro + draft + b'\r\n' + heading + genre + warning + b'\n')
+
     def test_custom_profile_cli_preserves_filename_and_checks_both_reviewed_targets(self):
         legacy, _, _ = self.legacy_profile()
         custom = self.profile.with_name('Personal Voice.md')

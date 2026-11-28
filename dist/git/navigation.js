@@ -24,6 +24,9 @@ function checkoutTopLevel(abs) {
     if (timedOut(result)) {
         throw new NavigationError(`Local Git rev-parse timed out after ${GIT_LOCAL_TIMEOUT_MS / 1000} s: ${abs}`, [], { code: 'local-timeout', abs, command: 'rev-parse', timeoutMs: GIT_LOCAL_TIMEOUT_MS });
     }
+    if (result.signal) {
+        throw new NavigationError(`Local Git rev-parse terminated with ${result.signal}: ${abs}`, [], { code: 'git-probe-terminated', abs, signal: result.signal });
+    }
     const top = gitOutput(result);
     return top ? path.resolve(top) : null;
 }

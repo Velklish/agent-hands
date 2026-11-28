@@ -16,6 +16,7 @@ export type NavigationProblem = { code: 'empty' | 'search-disabled' | 'search-un
   | { code: 'ambiguous'; source: 'local' | 'remote' }
   | { code: 'reserved' | 'outside-zones' | 'unsafe-namespace' | 'not-checkout'; abs: string; exists: boolean }
   | { code: 'local-timeout'; abs: string; command: 'rev-parse'; timeoutMs: number }
+  | { code: 'git-probe-terminated'; abs: string; signal: NodeJS.Signals }
   | { code: 'enclosing-repo'; abs: string; top: string; zone: typeof WORKSPACE_DIRS[number] };
 
 export class NavigationError extends Error {
@@ -27,6 +28,10 @@ function checkoutTopLevel(abs: string) {
   if (timedOut(result)) {
     throw new NavigationError(`Local Git rev-parse timed out after ${GIT_LOCAL_TIMEOUT_MS / 1000} s: ${abs}`, [],
       { code: 'local-timeout', abs, command: 'rev-parse', timeoutMs: GIT_LOCAL_TIMEOUT_MS });
+  }
+  if (result.signal) {
+    throw new NavigationError(`Local Git rev-parse terminated with ${result.signal}: ${abs}`, [],
+      { code: 'git-probe-terminated', abs, signal: result.signal });
   }
   const top = gitOutput(result);
   return top ? path.resolve(top) : null;

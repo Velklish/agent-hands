@@ -18,6 +18,10 @@ export type NavigationProblem = {
     command: 'rev-parse';
     timeoutMs: number;
 } | {
+    code: 'git-probe-terminated';
+    abs: string;
+    signal: NodeJS.Signals;
+} | {
     code: 'enclosing-repo';
     abs: string;
     top: string;

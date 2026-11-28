@@ -1,4 +1,4 @@
-import { closeSync, lstatSync, openSync, readFileSync, realpathSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
+import { closeSync, linkSync, lstatSync, openSync, readFileSync, realpathSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { parseArgs } from 'node:util';
 import { applyLayout, parseLayout, readLayoutState, runRepositoryCommand, type LayoutPlan, type NavigationOptions,
@@ -44,7 +44,7 @@ async function apply(plan: LayoutPlan, file: string, config: string) {
     throw Error('Select a separate trusted ownership file outside the workspace');
   const lock = state + '.lock';
   let fd: number | undefined = openSync(lock, 'wx', 0o600);
-  let committed = false;
+  let lockMoved = false;
   try {
     const readOwnership = () => {
       const stat = lstatSync(state, { throwIfNoEntry: false });
@@ -68,14 +68,22 @@ async function apply(plan: LayoutPlan, file: string, config: string) {
       if (original === null ? current !== null : !current || original.mode !== current.mode || !original.bytes.equals(current.bytes)) {
         throw Error('Ownership file changed during layout apply');
       }
-      renameSync(lock,state);
-      committed = true;
+      if (original) {
+        renameSync(lock,state);
+        lockMoved = true;
+      } else {
+        try { linkSync(lock,state); }
+        catch (error) {
+          if ((error as NodeJS.ErrnoException).code === 'EEXIST') throw Error('Ownership file changed during layout apply', { cause: error });
+          throw error;
+        }
+      }
     } });
     return {written:result.written,updated:result.updated,removed:result.removed};
   } finally {
     if (fd !== undefined) closeSync(fd);
     // After rename the lock name is free for the next invocation.
-    if (!committed) unlinkSync(lock);
+    if (!lockMoved) unlinkSync(lock);
   }
 }
 type HookCommand = 'hooks-plan' | 'hooks-apply' | 'hooks-inspect' | 'hooks-recover' | 'hooks-migrate';

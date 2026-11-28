@@ -77,7 +77,7 @@ export class Writer {
   readonly replacedFiles = new Set<string>();
   readonly replacedDirs = new Set<string>();
   readonly released = new Set<string>();
-  private createdDirs = new Set<string>();
+  private createdDirs = new Map<string, { dev: bigint; ino: bigint }>();
   #ownershipWrites?: Map<string, FileImage | null>;
   private stagedParents = new Map<string, string>();
   declare root: string;
@@ -225,9 +225,24 @@ export class Writer {
         const { abs, bytes } = entry;
         if (bytes === null && mayRestore(entry) && existsSync(abs) && !lstatSync(abs).isDirectory()) rmSync(abs);
       }
-      for (const dir of [...this.createdDirs].sort((a, b) => b.length - a.length)) {
-        try { rmdirSync(dir); } catch (e) {
-          if (!['ENOENT', 'ENOTEMPTY', 'EEXIST'].includes((e as NodeJS.ErrnoException).code ?? '')) throw e;
+      for (const [dir, created] of [...this.createdDirs].sort(([a], [b]) => b.length - a.length)) {
+        const relative = toPosix(path.relative(this.root, dir));
+        try {
+          if (checkRollbackPath) {
+            checkRollbackPath(relative);
+            const current = lstatSync(dir, { bigint: true, throwIfNoEntry: false });
+            if (!current) continue;
+            if (!current.isDirectory() || current.dev !== created.dev || current.ino !== created.ino) {
+              conflicts.push(relative);
+              continue;
+            }
+          }
+          rmdirSync(dir);
+        } catch (e) {
+          const code = (e as NodeJS.ErrnoException).code;
+          if (code === 'ENOENT') continue;
+          if (checkRollbackPath) conflicts.push(relative);
+          else if (code !== 'ENOTEMPTY' && code !== 'EEXIST') throw e;
         }
       }
       for (const { abs } of dirs) mkdirSync(abs, { recursive: true, mode: 0o700 });
@@ -326,7 +341,8 @@ export class Writer {
         if (this.deferred && firstCreated) {
           const first = path.resolve(firstCreated);
           for (let dir = path.resolve(parent); dir === first || dir.startsWith(first + path.sep); dir = path.dirname(dir)) {
-            this.createdDirs.add(dir);
+            const created = lstatSync(dir, { bigint: true, throwIfNoEntry: false });
+            if (created?.isDirectory()) this.createdDirs.set(dir, created);
             if (dir === first) break;
           }
         }

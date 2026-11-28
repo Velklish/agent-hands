@@ -83,7 +83,7 @@ export function gitLabClient(host, { token, timeoutMs = API_TIMEOUT_MS, request 
             if (!/^\d+$/.test(next) || !Number.isSafeInteger(Number(next)) || Number(next) <= page) {
                 if (soft)
                     return null;
-                throw new GitLabError(`Invalid GitLab next page: ${next}`, { code: 'next-page' });
+                throw new GitLabError(`Invalid next page header from GitLab at ${diagnosticHost} on page ${page}`, { code: 'next-page' });
             }
             page = Number(next);
         }

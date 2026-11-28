@@ -69,6 +69,19 @@ test('GitLab diagnostics omit request details and unknown transport error text',
   }
 });
 
+test('GitLab pagination reports the host and page without echoing a bad header', async () => {
+  const privateValue = 'synthetic-header-value';
+  const client = gitLabClient('git.one.test', { request: async () =>
+    Response.json([], { headers: { 'x-next-page': `https://git.one.test/?filter=${privateValue}` } }) });
+  await assert.rejects(client.apiPaged('projects'), error => {
+    assert.equal(error.problem.code, 'next-page');
+    assert.match(error.message, /git\.one\.test on page 1/);
+    assert.doesNotMatch(error.message, new RegExp(privateValue));
+    return true;
+  });
+  assert.equal(await client.apiPaged('projects', { soft: true }), null);
+});
+
 test('GitLab pagination keeps each explicit host and collects every page in order', async () => {
   const asked = [];
   for (const host of ['git.one.test', 'git.two.test']) {

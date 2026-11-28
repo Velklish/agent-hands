@@ -162,7 +162,7 @@ planLayout({...input,target:'unknown'});`);
 function checkLayoutRollback(project, node) {
   write(path.join(project,'fail-layout-state.mjs'), `import fs from 'node:fs';import path from 'node:path';import {syncBuiltinESMExports} from 'node:module';
 const state=path.resolve(process.argv.at(-1));
-const {openSync,writeFileSync,renameSync}=fs;
+const {openSync,writeFileSync,renameSync,linkSync}=fs;
 let lock;
 fs.openSync=(file,...args)=>{const fd=openSync(file,...args);if(file===state+'.lock')lock=fd;return fd;};
 fs.writeFileSync=(file,...args)=>{
@@ -170,34 +170,50 @@ fs.writeFileSync=(file,...args)=>{
     if(process.env.AH_FAIL==='state')writeFileSync(state,'concurrent ownership');
     if(process.env.AH_CHANGE==='bytes')writeFileSync(process.env.AH_OUTPUT,'manual output');
     if(process.env.AH_CHANGE==='mode')fs.chmodSync(process.env.AH_OUTPUT,0o600);
+    if(process.env.AH_CHANGE==='directory'){
+      fs.rmSync(process.env.AH_OUTPUT,{recursive:true});
+      writeFileSync(process.env.AH_OUTPUT,'replacement directory entry');
+    }
     if(process.env.AH_FAIL==='write')throw Error('ownership write failed');
   }
   return writeFileSync(file,...args);
 };
-fs.renameSync=(from,to)=>{if(from===state+'.lock' && to===state)throw Error('ownership rename failed');return renameSync(from,to);};
+fs.renameSync=(from,to)=>{if(from===state+'.lock' && to===state && process.env.AH_FAIL==='publish')throw Error('ownership publish failed');return renameSync(from,to);};
+fs.linkSync=(from,to)=>{
+  if(from===state+'.lock' && to===state){
+    if(process.env.AH_FAIL==='publish')throw Error('ownership publish failed');
+    if(process.env.AH_FAIL==='race')writeFileSync(state,'concurrent ownership');
+  }
+  return linkSync(from,to);
+};
 syncBuiltinESMExports();`);
-  for (const failure of ['write','rename']) {
+  for (const failure of ['write','publish']) {
     const root=path.join(project,`rollback-${failure}`);
     const config=path.join(project,`rollback-${failure}.json`);
     const state=path.join(project,`rollback-${failure}.state`);
     const source=path.join(project,`source-${failure}.md`);
     const retired=path.join(project,`retired-${failure}.md`);
     const skill=path.join(project,`rollback-${failure}-sources`,'sample');
+    const extra=path.join(path.dirname(skill),'extra');
+    const extraOutput=path.join(root,'.cursor/skills/extra');
     const helper=path.join(skill,'support.sh');
     const output=path.join(root,'.agents/rules/cursor/0001.md');
     const removed=path.join(root,'.agents/rules/cursor/0002.md');
     const copied=path.join(root,'.cursor/skills/sample/support.sh');
     fs.mkdirSync(root);
     fs.mkdirSync(skill,{recursive:true});
+    fs.mkdirSync(extra);
+    write(path.join(extra,'SKILL.md'),'---\nname: extra\ndescription: Synthetic directory witness.\n---\n');
     write(path.join(skill,'SKILL.md'),'---\nname: sample\ndescription: Synthetic rollback fixture.\n---\n');
     write(helper,'mode witness');
     write(source,'first');
     write(retired,'retire on update');
-    const select=rules=>write(config,JSON.stringify({root,target:'cursor',rules,skills:[{name:'sample',dirAbs:skill}],servers:[],subagents:[]}));
+    const select=(rules,withExtra=false)=>write(config,JSON.stringify({root,target:'cursor',rules,
+      skills:[{name:'sample',dirAbs:skill},...(withExtra ? [{name:'extra',dirAbs:extra}] : [])],servers:[],subagents:[]}));
     select([source,retired]);
     const args=['node_modules/agent-hands/bin/agent-hands.js','apply','--config',config,'--state',state];
-    const inject=(kind, diagnostic, change)=>assert.throws(()=>execFileSync(process.execPath,['--import','./fail-layout-state.mjs',...args],
-      {cwd:project,env:{...env,AH_FAIL:kind,...(change && {AH_CHANGE:change,AH_OUTPUT:output})},stdio:['ignore','pipe','pipe']}),
+    const inject=(kind, diagnostic, change, changedPath=output)=>assert.throws(()=>execFileSync(process.execPath,['--import','./fail-layout-state.mjs',...args],
+      {cwd:project,env:{...env,AH_FAIL:kind,...(change && {AH_CHANGE:change,AH_OUTPUT:changedPath})},stdio:['ignore','pipe','pipe']}),
       error=>error.status===1 && error.stderr.toString().includes(diagnostic));
     const fail=()=>inject(failure,`ownership ${failure} failed`);
     if (failure==='write') {
@@ -206,10 +222,13 @@ syncBuiltinESMExports();`);
       assert.equal(fs.existsSync(removed),false);
       assert.equal(fs.existsSync(state),false);
       fs.unlinkSync(output);
-      inject('state','Ownership file changed during layout apply');
-      assert.equal(read(state),'concurrent ownership');
-      assert.equal(fs.existsSync(output),false);
-      fs.unlinkSync(state);
+      for (const conflict of ['state','race']) {
+        inject(conflict,'Ownership file changed during layout apply');
+        assert.equal(read(state),'concurrent ownership');
+        assert.equal(fs.existsSync(output),false);
+        assert.equal(fs.existsSync(state+'.lock'),false);
+        fs.unlinkSync(state);
+      }
     }
     fail();
     for (const file of [state,state+'.lock',output,removed,copied]) assert.equal(fs.existsSync(file),false,file);
@@ -243,6 +262,14 @@ syncBuiltinESMExports();`);
       assert.equal(read(output),'first');
       assert.equal(read(removed),'retire on update');
       write(state,before);
+      select([source],true);
+      inject('write','Manual recovery required','directory',extraOutput);
+      assert.equal(read(extraOutput),'replacement directory entry');
+      assert.equal(read(output),'first');
+      assert.equal(read(removed),'retire on update');
+      assert.equal(read(state),before);
+      fs.unlinkSync(extraOutput);
+      select([source]);
       if (process.platform!=='win32') {
         inject('write','.agents/rules/cursor/0001.md','mode');
         assert.equal(read(output),'second');

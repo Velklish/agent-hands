@@ -21,7 +21,7 @@ export function gitRun(args: string[], { auth, timeoutMs = GIT_NET_TIMEOUT_MS, i
 }
 
 export const gitOutput = (r: { status: number | null; stdout?: string | null }) => r.status === 0 ? (r.stdout ?? '').trim() : null;
-export const timedOut = (r: ProcessResult | null | undefined) => r?.error?.code === 'ETIMEDOUT' || (!!r?.signal && r.status === null);
+export const timedOut = (r: ProcessResult | null | undefined) => r?.error?.code === 'ETIMEDOUT';
 
 export function gitError(r: ProcessResult, auth?: GitAuth, full = true) {
   const stderr = String(r.stderr ?? '').trim();

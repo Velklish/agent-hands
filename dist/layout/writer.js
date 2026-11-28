@@ -38,7 +38,7 @@ export class Writer {
     replacedFiles = new Set();
     replacedDirs = new Set();
     released = new Set();
-    createdDirs = new Set();
+    createdDirs = new Map();
     #ownershipWrites;
     stagedParents = new Map();
     constructor(root, ownership, { adopt = false, protectEdits = true, artifacts, text = messages, preserveExecuteBits = false, reject = (message) => { throw new Error(message); }, atomicWrite = writeAtomic, } = {}) {
@@ -164,12 +164,28 @@ export class Writer {
                 if (bytes === null && mayRestore(entry) && existsSync(abs) && !lstatSync(abs).isDirectory())
                     rmSync(abs);
             }
-            for (const dir of [...this.createdDirs].sort((a, b) => b.length - a.length)) {
+            for (const [dir, created] of [...this.createdDirs].sort(([a], [b]) => b.length - a.length)) {
+                const relative = toPosix(path.relative(this.root, dir));
                 try {
+                    if (checkRollbackPath) {
+                        checkRollbackPath(relative);
+                        const current = lstatSync(dir, { bigint: true, throwIfNoEntry: false });
+                        if (!current)
+                            continue;
+                        if (!current.isDirectory() || current.dev !== created.dev || current.ino !== created.ino) {
+                            conflicts.push(relative);
+                            continue;
+                        }
+                    }
                     rmdirSync(dir);
                 }
                 catch (e) {
-                    if (!['ENOENT', 'ENOTEMPTY', 'EEXIST'].includes(e.code ?? ''))
+                    const code = e.code;
+                    if (code === 'ENOENT')
+                        continue;
+                    if (checkRollbackPath)
+                        conflicts.push(relative);
+                    else if (code !== 'ENOTEMPTY' && code !== 'EEXIST')
                         throw e;
                 }
             }
@@ -293,7 +309,9 @@ export class Writer {
                     if (this.deferred && firstCreated) {
                         const first = path.resolve(firstCreated);
                         for (let dir = path.resolve(parent); dir === first || dir.startsWith(first + path.sep); dir = path.dirname(dir)) {
-                            this.createdDirs.add(dir);
+                            const created = lstatSync(dir, { bigint: true, throwIfNoEntry: false });
+                            if (created?.isDirectory())
+                                this.createdDirs.set(dir, created);
                             if (dir === first)
                                 break;
                         }
