@@ -127,8 +127,8 @@ def split_legacy(text, title):
             moved.sort()
             author += newline + '## Language and evidence' + newline * 2
             author += ''.join(shared[start:stop] for start, stop, _ in moved)
-            for start, stop, replacement in reversed(moved):
-                shared = shared[:start] + replacement + shared[stop:]
+            for field_start, field_end, replacement in reversed(moved):
+                shared = shared[:field_start] + replacement + shared[field_end:]
         suffix = text[end:evidence_start] + shared + text[evidence_end:]
     default = text[:start] + AUTHOR_RULE + newline * 2 + suffix
     # Both files retain the same directory. Copy only reference definitions used across the split.
