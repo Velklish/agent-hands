@@ -13,3 +13,4 @@ An `—` outcome means that `result.md` did not name one. An `—` commit means 
 - <a id="ah-6"></a>`AH-6-cli-and-api-package` · 2026-11-21 · completed · — · Package the CLI and JavaScript API for clean installs
 - <a id="ah-8"></a>`AH-8-recover-layout-cli-ownership` · 2026-11-28 · completed · — · Recover CLI layout writes when ownership cannot be saved
 - <a id="ah-9"></a>`AH-9-clarify-git-failures` · 2026-11-28 · completed · — · Distinguish local Git, fetch and GitLab response failures
+- <a id="ah-10"></a>`AH-10-strengthen-voice-collector-tests` · 2026-11-28 · completed · — · Make voice collector tests catch worker-limit and payload regressions
