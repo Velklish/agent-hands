@@ -27,7 +27,7 @@ const probes = [
   { name: 'unknown command', module: 'navigation', file: 'navigation', target: 'unknown command refuses before discovery',
     find: "command !== 'zone' && command !== 'fresh' && command !== 'clone' && command !== 'path'", replace: 'false' },
   { name: 'unverified Git root', module: 'navigation', file: 'fresh', target: 'fresh stops after the first failed top-level query',
-    find: 'const top = gitToplevel(abs);\n        if (!top)', replace: 'const top = gitToplevel(abs) ?? abs;\n        if (!top)' },
+    find: 'const top = checkoutTopLevel(abs);\n        if (!top)', replace: 'const top = checkoutTopLevel(abs) ?? abs;\n        if (!top)' },
   { name: 'ambiguous origin', module: 'navigation', file: 'navigation', target: 'unreadable, missing, competing and multiple origin',
     find: "throw new OriginError('ambiguous', abs);", replace: 'origins.splice(0, origins.length - 1);' },
   { name: 'disk fallback', module: 'navigation', file: 'navigation', target: 'a nested cwd preserves namespace priority',

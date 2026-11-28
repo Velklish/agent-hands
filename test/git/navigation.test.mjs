@@ -234,8 +234,11 @@ test('fresh reports a timed-out checkout probe for directory and named targets',
   const root = fixture(t);
   const dir = seed(path.join(root, 'repos/team/project'));
   const calls = [];
-  t.mock.method(childProcess, 'spawnSync', (_exe, args, { timeout }) => {
-    calls.push([args, timeout]);
+  const spawnSync = childProcess.spawnSync;
+  t.mock.method(childProcess, 'spawnSync', (exe, args, options) => {
+    assert.notEqual(args[2], 'fetch', 'fresh must stop at a failed checkout probe');
+    if (args[2] !== 'rev-parse' || args[3] !== '--show-toplevel') return spawnSync(exe, args, options);
+    calls.push([args, options.timeout]);
     return { status: null, stdout: '', stderr: '', error: Object.assign(new Error('synthetic'), { code: 'ETIMEDOUT' }) };
   });
   syncBuiltinESMExports();
