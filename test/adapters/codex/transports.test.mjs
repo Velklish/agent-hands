@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import path from 'node:path';
 import { put, scratch } from '../../fixtures.mjs';
-import { codexServerTransports, readCodexServerTransports } from '../../../dist/layout/adapters/codex/transports.js';
+import { codexServerTransports, readCodexTransportSource } from '../../../dist/layout/adapters/codex/transports.js';
 import { codexTransportConflicts } from '../../../dist/layout/adapters/codex/config.js';
 
 const cases = [
@@ -52,11 +52,11 @@ for (const [name,lines,expected] of cases) test(`Codex config: ${name}`, () => {
 
 test('Codex config: absence is distinct from invalid TOML; transport checks use only declared server tables', t => {
   const dir = scratch(t), file = path.join(dir,'config.toml');
-  assert.equal(readCodexServerTransports(file).size,0);
+  assert.equal(readCodexTransportSource(file),null);
   put(dir,'config.toml','[broken');
-  assert.throws(() => readCodexServerTransports(file));
+  assert.throws(() => codexServerTransports(readCodexTransportSource(file)));
   put(dir,'config.toml',cases[0][1].join('\n'));
-  const transports = readCodexServerTransports(file);
+  const transports = codexServerTransports(readCodexTransportSource(file));
   assert.deepEqual(codexTransportConflicts({section_http:{command:'node'},inline_http:{url:'https://other.test'}},transports),[
     {name:'section_http',ours:'stdio',theirs:'http'},
   ]);

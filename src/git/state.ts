@@ -138,7 +138,8 @@ function samePath(a: string, b: string) {
 export async function localStatus(dirAbs: string) {
   const top = await git(dirAbs, 'rev-parse', '--path-format=absolute', '--show-toplevel');
   if (!top.ok || !samePath(top.out, dirAbs)) {
-    return { ...parseStatus({ ok: false, issue: { code: 'not-root', dir: dirAbs } }), subject: null };
+    const issue: StatusIssue = !top.ok && top.issue.code === 'timeout' ? top.issue : { code: 'not-root', dir: dirAbs };
+    return { ...parseStatus({ ok: false, issue }), subject: null };
   }
   const s = parseStatus(await git(dirAbs, '--no-optional-locks', 'status', '--porcelain=v2', '--branch'));
   if (!s.readable || !s.ahead) return { ...s, subject: null };

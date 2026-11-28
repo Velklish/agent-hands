@@ -14,10 +14,6 @@ export function codexServerTransports(text) {
     }
     return out;
 }
-export function readCodexServerTransports(file) {
-    const text = readCodexTransportSource(file);
-    return text === null ? new Map() : codexServerTransports(text);
-}
 export function readCodexTransportSource(file) {
     try {
         return readFileSync(file, 'utf8');

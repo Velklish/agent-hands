@@ -1,6 +1,5 @@
 import { planHooks } from './hook-plan.js';
 import { snapshot } from './hook-journal.js';
-import { commitHookOperation } from './hook-operation.js';
 import { sha256 } from '../layout/fs.js';
 import { format } from './format.js';
 const emptyStructure = () => ({ digest: null, hookKey: false, events: [], groups: [] });
@@ -160,11 +159,4 @@ export function prepareHookDocument(spec) {
     structure.digest = after === null ? null : sha256(after);
     const next = { ...previous, createdDocument, structure, released: [...released], entries: nextEntries };
     return { changes: [{ file: spec.document, before: document, after }, { file: spec.state, before: state, after: state === null && !next.entries.length && !next.released.length && !createdDocument ? null : JSON.stringify(next) }], shifted: plan.shifted, released: next.released };
-}
-export function deliverHooks(scope, documents, warnShift) {
-    const plans = documents.map(prepareHookDocument);
-    const changes = plans.flatMap(p => p.changes);
-    if (plans.some(p => p.shifted))
-        warnShift();
-    commitHookOperation({ ...scope, targets: changes.map(c => c.file) }, changes);
 }

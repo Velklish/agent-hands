@@ -7,7 +7,7 @@ export interface GitAuth {
     env: NodeJS.ProcessEnv;
     secret?: string | null;
 }
-export type ProcessResult = {
+type ProcessResult = {
     error?: NodeJS.ErrnoException;
     signal?: NodeJS.Signals | null;
     status?: number | null;

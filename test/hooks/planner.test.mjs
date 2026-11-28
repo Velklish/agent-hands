@@ -1,7 +1,7 @@
 import { isDeepStrictEqual as equal } from 'node:util';
 import assert from 'node:assert/strict';
 import { planHooks } from '../../dist/hooks/hook-plan.js';
-export function hookCases(check) {
+function hookCases(check) {
     const shell = { matcher: 'start', extra: 12 };
     const callback = { command: 'sample', timeout: 5, type: 'command' };
     const a = { owner: 'one', event: 'Start', shell, callback };

@@ -93,8 +93,3 @@ export function validateSkill(file, name, source) {
         throw new Error(`${file}: expected a regular skill file`);
     parseFrontmatter(readFileSync(file, 'utf8'), { file, dirName: name, source });
 }
-export function renderSkillsIndex(skills) {
-    const cell = (value) => value.replace(/\s*\n\s*/g, ' ').trim().replaceAll('|', '\\|');
-    return ['# Skills', '', '| Skill | Source | Path | Description |', '|---|---|---|---|',
-        ...[...skills].sort((a, b) => a.name.localeCompare(b.name)).map(s => `| ${cell(s.name)} | ${cell(s.source)} | \`${cell(s.mdRel)}\` | ${cell(s.description)} |`), ''].join('\n');
-}

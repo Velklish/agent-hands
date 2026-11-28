@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import {planLayout} from 'agent-hands';
 import {input,scratch,put} from './fixtures.mjs';
-import {collectSkills, collectSharedDirs,renderSkillsIndex} from '../dist/layout/skills.js';
+import {collectSkills, collectSharedDirs} from 'agent-hands';
 import {collectServers,sameServerConfig,writeToolKey,writeToolRecord} from '../dist/layout/mcp.js';
 import {collectSubagents,yamlValue} from '../dist/layout/subagents.js';
 import {parse} from 'yaml';
@@ -16,8 +16,6 @@ test('collector preserves folded, chomped, literal and plain descriptions and re
   const {skills,errors}=collectSkills([source]);
   assert.deepEqual(Object.fromEntries(skills.map(s=>[s.name,s.description])), {folded:'First line next line\n',chomped:'First line next line',literal:'First line\nnext line\n',plain:'One line'});
   assert.equal(errors.length,1);assert.match(errors[0],/empty\/SKILL.md.*description.*non-empty/);
-  const rows=renderSkillsIndex(skills).split('\n').filter(line=>line.startsWith('| ')&&!line.startsWith('| Skill |'));
-  assert.equal(rows.length,4); assert.ok(rows.includes('| literal | catalog | `catalog/literal/SKILL.md` | First line next line |'));
   const onlyBroken=collectSkills([{...source,include:['empty']}]);
   assert.deepEqual(onlyBroken.skills,[]);
   assert.match(onlyBroken.errors[0],/^catalog: .*empty\/SKILL.md.*description.*non-empty/);

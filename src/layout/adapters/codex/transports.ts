@@ -16,11 +16,6 @@ export function codexServerTransports(text: string): Map<string, CodexTransport>
   return out;
 }
 
-export function readCodexServerTransports(file: string): Map<string, CodexTransport> {
-  const text = readCodexTransportSource(file);
-  return text === null ? new Map() : codexServerTransports(text);
-}
-
 export function readCodexTransportSource(file: string): string | null {
   try { return readFileSync(file, 'utf8'); }
   catch (error) {

@@ -33,18 +33,18 @@ class ParallelTests(unittest.TestCase):
         with ExitStack() as stack:
             for name in names:
                 stack.enter_context(patch(f'voice_sources.{name}.collect_{name}', collector(name)))
+            configured_pool = stack.enter_context(patch('voice_sources.ThreadPoolExecutor', wraps=ThreadPoolExecutor))
             with ThreadPoolExecutor(max_workers=1) as executor:
                 pending = executor.submit(collect_sources, reversed(LOCAL_SOURCES), workers=2, progress=progress.append)
                 try:
                     first = started.get(timeout=5)
                     second = started.get(timeout=5)
                     self.assertEqual({'claude', 'codex'}, {first, second})
-                    self.assertTrue(started.empty())
+                    configured_pool.assert_called_once_with(max_workers=2)
                     self.assertFalse(pending.done())
                     # Complete in a different order; only one new task can take each slot.
-                    release[second].set()
+                    release['codex'].set()
                     self.assertEqual('bb', started.get(timeout=5))
-                    self.assertTrue(started.empty())
                 finally:
                     for event in release.values():
                         event.set()

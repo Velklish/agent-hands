@@ -1,6 +1,6 @@
 # Calibration inputs and commands
 
-Run the scripts under this skill's `scripts/` with Python 3.10 or later. They require only the standard library. Pass explicit paths; neither script discovers a workspace or requires a project manifest. The host selects the resulting `SKILL.md` as local content. The scripts do not install it.
+Run the scripts under this skill's `scripts/` with Python 3.10 or later. They require only the standard library. Pass explicit paths; neither script discovers a workspace or requires a project manifest. The host selects the resulting `SKILL.md` as local content and reads its `AUTHOR-VOICE.md` companion on request. The scripts do not configure the host.
 
 ## Collect evidence
 
@@ -11,9 +11,12 @@ python3 scripts/collect.py --samples "$private/samples.json" \
 
 - `--samples PATH` reads a JSON array. Each object has a unique string `id` and `text`, with optional `timestamp` (ISO 8601 with timezone), `language`, `genre`, `purpose`, `conversation_id`, and `origin` (object). `purpose` is `authored` (the default for provided samples) or `agent-interaction`. These labels are claims to check, not proof of authorship.
 - Repeat `--local` for the local sources the user chose: `claude`, `codex`, `bb`, `cursor`, `opencode`. Without `--local`, the tool does not call any history reader. The local [coverage notes](local-sources.md) describe storage, authorship and format limits.
+- `--exclude-codex-originator MARKER` excludes a known automated originator by case-insensitive substring. Repeat it as needed with `--local codex`.
+- `--workers N` limits concurrent local sources to 1–5 (default: 3). It does not select any sources.
 - Repeat `--report NAME=PATH` for selected reports supplied by a host adapter. Use an unused lowercase name with letters, digits or hyphens. A report has `schema_version: 1`, `source: NAME`, `status`, optional `reason`, and `messages`. Each message needs `id`, `text`, `conversation_id`, and a nonempty `origin` object. It may also include the sample metadata above. The collector retains the adapter's original reason in the private output, not in the console summary.
 - Choose `--all-available` or a `--since`/`--until` pair. Bounds are inclusive/exclusive in UTC. An undated message cannot qualify for a bounded period and is reported, not given a guessed date.
 - Repeat `--language` for the languages in scope. Tags compare case-insensitively by exact match. Known out-of-scope tags are excluded. Untagged messages remain unknown for human review, not detected or counted as evidence in a chosen language. Genres are supplied or reviewed separately, not inferred by the collector.
+- `--output PATH` must name a new private file. Run `--help` for standalone usage.
 
 Output is a new JSON file with source reports, per-message provenance and language/genre counts. On POSIX it is created with mode `0600`. Keep the output and adapter files outside tracked and shared directories; use a private directory on every platform. Progress goes to stderr, and the stdout summary has source labels, statuses and counts, not text or adapter reasons.
 
@@ -29,7 +32,9 @@ Exit `0` means all selected sources were ready and at least one message matched.
 
 ## Review and save a profile
 
-The target's parent directory must exist. For a new profile, prepare edits against the template. For an existing profile, prepare them against the exact current text. The edits file is an array of `{"before":"exact current span","after":"approved replacement"}` objects. Each `before` must match exactly once at the time its edit is applied. Use short, specific spans so unrelated material stays intact. An `after` value may use any language. Do not point the edit command at a corpus or use it to copy source excerpts wholesale.
+Pass the private `SKILL.md` as `--profile`. Its parent directory must exist. Review and apply cover that file and the `AUTHOR-VOICE.md` beside it. For a new profile, prepare edits against the two templates. For a split profile, use the exact current text. The edits file is a JSON object with `communication` and/or `author` arrays. Each entry has `{"before":"exact current span","after":"proposed replacement"}`. Each `before` must match exactly once when the edit is applied. Omit a key to leave that file's draft unchanged. Do not use a corpus as the edits file or copy source excerpts wholesale.
+
+To migrate a one-file profile, start with `{}` for the edits file. Review moves the existing author section, including its subsections and manual edits, and inserts the pointer in the default file. It also moves the template's genre evidence field and keeps the shared language preference in the default file. Use `review --legacy-heading 'Exact section title'` if the author section was renamed. Keep the files together so relative paths to examples still resolve. The proposal includes any Markdown reference definitions copied across the split. Check both drafts for custom author preferences outside the moved section and references to headings that moved; prepare another proposal with exact edits if needed. An ambiguous heading or an incomplete pair is a refusal, not permission to overwrite a file.
 
 ```sh
 python3 scripts/voice_profile.py review --profile "$profile" \
@@ -38,4 +43,6 @@ python3 scripts/voice_profile.py apply --profile "$profile" \
   --proposal "$private/proposal.json" --approved "$approved_revision"
 ```
 
-Review requires a separate proposal output path and does not write the profile. Show the exact edits and the SHA-256 `proposal_revision` for approval. Apply checks that revision, the target path and the original profile's contents before it writes. It refuses stale proposals and leaves manual changes intact. Concurrent applies are serialized by an exclusive sibling lock; avoid editing the file in a separate editor while apply is running. Only remove an abandoned lock after verifying that no apply is running. Apply changes the one explicit file, never supporting references.
+Review requires a separate proposal output path and writes neither target file. Show both `files[].diff` entries and the SHA-256 `proposal_revision` for approval. The proposal also contains both complete results in `files[].result`. Keep it private. Apply checks that revision, both target paths and both original byte hashes (or confirmed absence), even if only one file is being edited. An edit to either target after review invalidates the whole proposal. Create a new proposal and have it approved again. Proposals produced by the old one-file tool must be reviewed again with the new tool.
+
+Concurrent applies use an exclusive sibling lock. Avoid editing either file while apply runs. Apply publishes the companion before the default file, and rolls it back if default publication fails and the companion still matches the attempted write. It never writes supporting references. There is no crash journal: if interrupted, verify that no apply is running and compare both files against your backup and the approved proposal before restoring or completing the pair. Do not remove an abandoned lock or delete a companion you cannot account for.

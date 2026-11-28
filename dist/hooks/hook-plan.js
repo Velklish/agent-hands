@@ -20,7 +20,7 @@ function sameScope(a, b) {
 export function planHooks(input) {
     return planHooksFromUnknown(input);
 }
-export function planHooksFromUnknown(input) {
+function planHooksFromUnknown(input) {
     if (!object(input) || !exact(input, ['target', 'documentJson', 'historyJson', 'intentsJson']) || !Object.values(Object.getOwnPropertyDescriptors(input)).every(d => 'value' in d) || (input.target !== 'claude' && input.target !== 'cursor' && input.target !== 'codex'))
         return { ok: false, reason: 'invalid-input' };
     const native = format(input.target);

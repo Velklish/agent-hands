@@ -1,7 +1,9 @@
 from contextlib import ExitStack
+from hashlib import sha256
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
 import tempfile
@@ -13,7 +15,7 @@ SKILL = ROOT / 'skills' / 'my-voice-calibrate'
 SCRIPTS = SKILL / 'scripts'
 sys.path.insert(0, str(SCRIPTS))
 from collect import collect
-from voice_profile import TEMPLATE, apply, review
+from voice_profile import AUTHOR_TEMPLATE, LEGACY_HEADING, TEMPLATE, apply, review
 
 
 class CalibrationTests(unittest.TestCase):
@@ -22,6 +24,7 @@ class CalibrationTests(unittest.TestCase):
         self.addCleanup(temporary.cleanup)
         self.root = Path(temporary.name)
         self.profile = self.root / 'SKILL.md'
+        self.author = self.root / 'AUTHOR-VOICE.md'
         self.proposal = self.root / 'proposal.json'
 
     def input(self, name, data):
@@ -141,44 +144,152 @@ class CalibrationTests(unittest.TestCase):
         self.assertEqual(source['issues'], {'invalid_input_message': 2})
         self.assertEqual([row['id'] for row in source['messages']], ['good'])
 
-    def test_first_profile_cli_retains_two_modes_and_saves_only_reviewed_preferences(self):
+    def test_first_profile_cli_saves_reviewed_preferences_in_two_files(self):
         raw = self.input('samples.json', [{'id': 'note', 'text': 'SOURCE ONLY MARKER'}])
-        edits = self.input('edits.json', [
+        edits = self.input('edits.json', {'communication': [
             {'before': 'Form of address: not specified.', 'after': 'Tratamento: use você.'},
             {'before': 'Question grouping: not specified.', 'after': 'Agrupe perguntas sobre a mesma decisão.'},
-            {'before': 'Draft tone and vocabulary: not specified.', 'after': 'Prefira palavras simples no rascunho.'},
             {'before': 'Profile languages: not specified.', 'after': 'Idiomas: português.'},
-        ])
+        ], 'author': [
+            {'before': 'Draft tone and vocabulary: not specified.', 'after': 'Prefira palavras simples no rascunho.'},
+        ]})
         result = self.cli('voice_profile.py', 'review', '--profile', self.profile, '--edits', edits, '--output', self.proposal)
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertFalse(self.profile.exists())
+        self.assertFalse(self.profile.exists() or self.author.exists())
+        files = json.loads(self.proposal.read_bytes())['files']
+        self.assertIn('+---', files[0]['diff'])
+        self.assertIn('use você', files[0]['diff'])
+        self.assertIn('palavras simples', files[1]['diff'])
         result = self.cli('voice_profile.py', 'apply', '--profile', self.profile, '--proposal', self.proposal,
                           '--approved', json.loads(result.stdout)['proposal_revision'])
         self.assertEqual(result.returncode, 0, result.stderr)
         text = self.profile.read_text(encoding='utf-8')
-        for expected in ('Assistant communication (default)', "Writing in the user's voice (only on request)",
-                         'use você', 'Agrupe perguntas', 'palavras simples', 'Idiomas: português', 'permissions'):
+        for expected in ('Assistant communication (default)', 'use você', 'Agrupe perguntas', 'Idiomas: português', 'permissions'):
             self.assertIn(expected, text)
+        draft = self.author.read_text(encoding='utf-8')
+        self.assertIn('palavras simples', draft)
+        self.assertNotIn('palavras simples', text)
+        self.assertNotIn('use você', draft)
+        self.assertEqual([entry['result'].encode() for entry in files],
+                         [self.profile.read_bytes(), self.author.read_bytes()])
         self.assertNotIn('SOURCE ONLY MARKER', text)
         self.assertIn('SOURCE ONLY MARKER', raw.read_text())
 
     def test_manual_edits_during_review_refuse_write_until_reapproved(self):
-        self.profile.write_text('Original preference.\n\nManual note.\n', encoding='utf-8')
-        edits = [{'before': 'Original preference.', 'after': 'New preference.'}]
+        original = TEMPLATE.read_bytes() + b'Original preference.\n\nManual note.\n'
+        self.profile.write_bytes(original)
+        self.author.write_bytes(AUTHOR_TEMPLATE.read_bytes())
+        edits = {'communication': [{'before': 'Original preference.', 'after': 'New preference.'}]}
         approved = review(self.profile, edits, self.proposal)
-        user_content = b'Original preference.\n\nUpdated manual note.\n'
+        user_content = original.replace(b'Manual note.', b'Updated manual note.')
         self.profile.write_bytes(user_content)
         with self.assertRaisesRegex(ValueError, 'changed since review'):
             apply(self.profile, self.proposal, approved)
         self.assertEqual(self.profile.read_bytes(), user_content)
         current_proposal = self.root / 'new-proposal.json'
         apply(self.profile, current_proposal, review(self.profile, edits, current_proposal))
-        self.assertEqual(self.profile.read_bytes(), b'New preference.\n\nUpdated manual note.\n')
+        self.assertEqual(self.profile.read_bytes(), user_content.replace(b'Original preference.', b'New preference.'))
+
+    def legacy_profile(self):
+        examples = self.root / 'references' / 'drafts.md'
+        examples.parent.mkdir()
+        examples.write_bytes(b'Approved synthetic examples.\n')
+        draft = (f"## {LEGACY_HEADING}\n\n"
+                 "- Keep the speaker's point of view and uncertainty.\n"
+                 "- Use short sentences in letters, even if the sample is longer.\n"
+                 "- Address the audience directly in announcements.\n"
+                 "- Use the opening from the [approved examples](references/drafts.md) only in letters.\n"
+                 "- See [shared example] for tone and keep the manual exception below.\n\n"
+                 "### Manual exception\n\nNever use an exclamation mark in a formal letter.\n\n")
+        legacy = ('---\nname: my-voice\ndescription: Synthetic profile.\n---\n\n# Personal voice\n\n'
+                  '## Assistant communication (default)\n\n- Use short status replies.\n\n'
+                  + draft + '## Shared evidence\n\n- Use English.\n\n[shared example]: references/drafts.md\n')
+        self.profile.write_bytes(legacy.encode())
+        return legacy, draft, examples
+
+    def test_migration_retains_preferences_references_and_loads_author_rules_only_for_drafting(self):
+        legacy, draft, examples = self.legacy_profile()
+        revision = review(self.profile, {}, self.proposal)
+        self.assertEqual(self.profile.read_bytes(), legacy.encode())
+        self.assertFalse(self.author.exists())
+        default_change, author_change = json.loads(self.proposal.read_bytes())['files']
+        self.assertIn('-Never use an exclamation mark', default_change['diff'])
+        self.assertIn('+Never use an exclamation mark', author_change['diff'])
+        apply(self.profile, self.proposal, revision)
+
+        def host_context(*, drafting):
+            default = self.profile.read_text(encoding='utf-8')
+            if drafting:
+                pointer = re.search(r'load `([^`]+)` beside this file', default)[1]
+                return default + (self.profile.parent / pointer).read_text(encoding='utf-8')
+            return default
+
+        ordinary = host_context(drafting=False)
+        self.assertIn('Use short status replies.', ordinary)
+        self.assertIn('Use English.', ordinary)
+        self.assertNotIn('formal letter', ordinary)
+        drafting = host_context(drafting=True)
+        self.assertIn(draft, drafting)
+        self.assertIn('[shared example]: references/drafts.md', self.author.read_text())
+        self.assertEqual(examples.read_bytes(), b'Approved synthetic examples.\n')
+        saved = len(legacy.encode()) - len(ordinary.encode())
+        self.assertGreater(saved, 0)
+        self.assertEqual(saved, len(draft.encode()) - len(
+            "For drafts or revisions in the user's voice only, load `AUTHOR-VOICE.md` beside this file. Do not load it for ordinary replies.\n\n".encode()))
+        print(f'Synthetic default profile: {len(legacy.encode())} -> {len(ordinary.encode())} bytes ({saved} fewer)')
+
+    def test_new_or_edited_author_file_blocks_the_entire_stale_proposal(self):
+        legacy, _, _ = self.legacy_profile()
+        approved = review(self.profile, {}, self.proposal)
+        self.author.write_bytes(b'Manual author file created after review.\n')
+        with self.assertRaisesRegex(ValueError, 'AUTHOR-VOICE.md changed since review'):
+            apply(self.profile, self.proposal, approved)
+        self.assertEqual(self.profile.read_bytes(), legacy.encode())
+        self.assertEqual(self.author.read_bytes(), b'Manual author file created after review.\n')
+        self.author.unlink()
+        apply(self.profile, self.proposal, approved)
+        default = self.profile.read_bytes()
+        update = self.root / 'update.json'
+        approved = review(self.profile, {'communication': [
+            {'before': 'Use short status replies.', 'after': 'Use detailed status replies.'},
+        ]}, update)
+        self.author.write_bytes(self.author.read_bytes() + b'\nManual author note.\n')
+        with self.assertRaisesRegex(ValueError, 'AUTHOR-VOICE.md changed since review'):
+            apply(self.profile, update, approved)
+        self.assertEqual(self.profile.read_bytes(), default)
+        self.assertTrue(self.author.read_bytes().endswith(b'Manual author note.\n'))
+
+    def test_renamed_section_requires_review_and_standard_genre_evidence_moves_with_it(self):
+        legacy, _, _ = self.legacy_profile()
+        renamed = legacy.replace(LEGACY_HEADING, 'My writing preferences').replace('## Shared evidence',
+            '## Language and evidence\n\n- Genre-specific evidence and limits: no sales examples.\n'
+            '  Letters only so far.\n- Profile languages: English.')
+        self.profile.write_text(renamed, encoding='utf-8')
+        with self.assertRaisesRegex(ValueError, 'select its exact title'):
+            review(self.profile, {}, self.proposal)
+        self.assertFalse(self.proposal.exists() or self.author.exists())
+        approved = review(self.profile, {}, self.proposal, legacy_heading='My writing preferences')
+        apply(self.profile, self.proposal, approved)
+        self.assertIn('Profile languages: English.', self.profile.read_text())
+        self.assertNotIn('Genre-specific evidence', self.profile.read_text())
+        self.assertIn('no sales examples.\n  Letters only so far.', self.author.read_text())
+
+    def test_failed_default_publication_removes_the_new_author_file(self):
+        legacy, _, _ = self.legacy_profile()
+        approved = review(self.profile, {}, self.proposal)
+        with patch('voice_profile.os.replace', side_effect=OSError('fixture replace failure')):
+            with self.assertRaisesRegex(OSError, 'fixture replace failure'):
+                apply(self.profile, self.proposal, approved)
+        self.assertEqual(self.profile.read_bytes(), legacy.encode())
+        self.assertFalse(self.author.exists())
+        apply(self.profile, self.proposal, approved)
+        self.assertTrue(self.author.exists())
 
     def test_apply_refuses_tampering_and_profile_switch(self):
-        approved = review(self.profile, [{'before': 'Form of address: not specified.', 'after': 'Use first names.'}],
+        approved = review(self.profile, {'communication': [{'before': 'Form of address: not specified.', 'after': 'Use first names.'}]},
                           self.proposal)
-        other = self.root / 'other.md'
+        other = self.root / 'other' / 'SKILL.md'
+        other.parent.mkdir()
         with self.assertRaisesRegex(ValueError, 'not for this profile'):
             apply(other, self.proposal, approved)
         self.proposal.write_bytes(self.proposal.read_bytes() + b' ')
@@ -186,11 +297,22 @@ class CalibrationTests(unittest.TestCase):
             apply(self.profile, self.proposal, approved)
         self.assertFalse(self.profile.exists() or other.exists())
 
+    def test_an_approved_digest_cannot_apply_a_result_inconsistent_with_its_displayed_diff(self):
+        review(self.profile, {}, self.proposal)
+        proposal = json.loads(self.proposal.read_bytes())
+        proposal['files'][1]['result'] += '\nThis line was not in the displayed proposal.\n'
+        tampered = json.dumps(proposal).encode()
+        self.proposal.write_bytes(tampered)
+        with self.assertRaisesRegex(ValueError, 'AUTHOR-VOICE.md does not match its reviewed diff'):
+            apply(self.profile, self.proposal, sha256(tampered).hexdigest())
+        self.assertFalse(self.profile.exists() or self.author.exists())
+
     def test_review_rejects_profile_path_as_output_even_through_an_alias(self):
-        edits = self.input('edits.json', [
+        edits = self.input('edits.json', {'communication': [
             {'before': 'Form of address: not specified.', 'after': 'Use first names.'},
-        ])
-        for label, relative in (('direct', 'SKILL.md'), ('relative', 'nested/../SKILL.md'), ('case', 'skill.md')):
+        ]})
+        for label, relative in (('direct', 'SKILL.md'), ('relative', 'nested/../SKILL.md'), ('case', 'skill.md'),
+                                ('author', 'AUTHOR-VOICE.md')):
             with self.subTest(spelling=label):
                 parent = self.root / label
                 (parent / 'nested').mkdir(parents=True)

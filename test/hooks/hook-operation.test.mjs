@@ -45,7 +45,8 @@ if (child === '--child') {
       const scope = fixture(root);
       assert.equal(spawnSync(process.execPath,[fileURLToPath(import.meta.url),'--child',root,String(boundary)],{stdio:'inherit'}).status,73);
       if (boundary < 7) {
-        assert.throws(() => commitHookOperation(scope,changes(scope)),/Unfinished/);
+        assert.throws(() => commitHookOperation(scope,changes(scope)),{message:'Unfinished hook operation'},
+          'Pending operation must refuse re-entry with the unfinished-operation diagnostic');
         assert.throws(() => recoverHookOperation({ ...scope,targets:[...scope.targets].reverse() }),/scope mismatch/);
         recoverHookOperation(scope);
       } else assert.equal(findHookOperation(scope.directory,scope.pointers),null);

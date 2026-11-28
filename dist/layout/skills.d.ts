@@ -51,5 +51,4 @@ export declare function collectSharedDirs(sources: Pick<SkillSource, 'dirAbs' | 
     source: string;
 }[];
 export declare function validateSkill(file: string, name: string, source?: string): void;
-export declare function renderSkillsIndex(skills: readonly Skill[]): string;
 export {};

@@ -1,11 +1,17 @@
 import { closeSync, lstatSync, openSync, readFileSync, realpathSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { parseArgs } from 'node:util';
-import { parseLayout, readLayoutState, applyLayout, runRepositoryCommand, type LayoutPlan, type NavigationOptions,
+import { parseLayout, readLayoutState, runRepositoryCommand, type LayoutPlan, type NavigationOptions,
   planWorkspaceHooks, applyWorkspaceHooks, inspectWorkspaceHookOperation, inspectWorkspaceHookOwnership, recoverWorkspaceHooks,
   migrateWorkspaceHookState, type WorkspaceHookBatch, type WorkspaceHookInput, type WorkspaceHookScope, type WorkspaceHookReconciliation } from 'agent-hands';
+import { applyLayoutWithOwnership } from './layout/engine.js';
 
-const usage = `agent-hands <plan|apply|path|clone|fresh|zone> --config FILE [--state FILE] [TARGET]
+const usage = `agent-hands plan --config FILE
+agent-hands apply --config FILE --state FILE
+agent-hands path --config FILE TARGET
+agent-hands clone --config FILE TARGET
+agent-hands fresh --config FILE [TARGET]
+agent-hands zone --config FILE
 agent-hands <hooks-plan|hooks-apply|hooks-inspect|hooks-recover|hooks-migrate> --config FILE
 plan previews paths; apply requires a trusted state file outside the workspace.
 Hook commands use the same single-target or batch configuration.
@@ -38,7 +44,7 @@ async function apply(plan: LayoutPlan, file: string, config: string) {
   if ((!relative.startsWith('..'+path.sep) && relative !== '..' && !path.isAbsolute(relative)) || state === realpathSync(config))
     throw Error('Select a separate trusted ownership file outside the workspace');
   const lock = state + '.lock';
-  const fd = openSync(lock, 'wx', 0o600);
+  let fd: number | undefined = openSync(lock, 'wx', 0o600);
   let committed = false;
   try {
     const stat = lstatSync(state, { throwIfNoEntry: false });
@@ -49,13 +55,17 @@ async function apply(plan: LayoutPlan, file: string, config: string) {
       if (!record(saved) || saved.root !== root || !record(saved.state)) throw Error('Invalid ownership file for this workspace');
       previous = readLayoutState(saved.state);
     }
-    const result = await applyLayout(plan, previous);
-    writeFileSync(fd, JSON.stringify({root,state:result.state})+'\n');
-    renameSync(lock,state);
-    committed = true;
+    const result = await applyLayoutWithOwnership(plan, previous, next => {
+      writeFileSync(fd!, JSON.stringify({root,state:next})+'\n');
+      const written = fd!;
+      fd = undefined;
+      closeSync(written);
+      renameSync(lock,state);
+      committed = true;
+    });
     return {written:result.written,updated:result.updated,removed:result.removed};
   } finally {
-    closeSync(fd);
+    if (fd !== undefined) closeSync(fd);
     // After rename the lock name is free for the next invocation.
     if (!committed) unlinkSync(lock);
   }

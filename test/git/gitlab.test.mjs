@@ -96,3 +96,22 @@ test('GitLab discards partial results when a later page fails', async () => {
   assert.deepEqual(pages, ['1', '2', '1', '2']);
   assert.deepEqual(await gitLabClient('git.one.test', { request: async () => Response.json([]) }).apiPaged('projects'), []);
 });
+
+test('a timeout while consuming the response body is not malformed JSON or a partial page list', async () => {
+  const client = gitLabClient('git.one.test', { timeoutMs: 5, request: async (input, { signal }) => {
+    if (new URL(input).searchParams.get('page') === '1') {
+      return Response.json([{ id: 1 }], { headers: { 'x-next-page': '2' } });
+    }
+    return new Response(new ReadableStream({ start(controller) {
+      controller.enqueue(new TextEncoder().encode('[1'));
+      const keepAlive = setTimeout(() => controller.error(new Error('timeout signal never fired')), 250);
+      signal.addEventListener('abort', () => {
+        clearTimeout(keepAlive);
+        controller.error(new DOMException('body aborted', 'AbortError'));
+      }, { once: true });
+    } }));
+  } });
+  await assert.rejects(client.api('projects'), error => error.problem.code === 'network' && error.problem.timeout);
+  await assert.rejects(client.apiPaged('projects'), error => error.problem.code === 'network' && error.problem.timeout);
+  assert.equal(await client.apiPaged('projects', { soft: true }), null);
+});

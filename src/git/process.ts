@@ -8,7 +8,7 @@ export const GIT_CLONE_TIMEOUT_MS = 300_000;
 export const GIT_MAX_OUTPUT = 32 * 1024 * 1024;
 
 export interface GitAuth { args: string[]; env: NodeJS.ProcessEnv; secret?: string | null }
-export type ProcessResult = { error?: NodeJS.ErrnoException; signal?: NodeJS.Signals | null; status?: number | null; stderr?: string | Buffer | null };
+type ProcessResult = { error?: NodeJS.ErrnoException; signal?: NodeJS.Signals | null; status?: number | null; stderr?: string | Buffer | null };
 type GitResult = { ok: true } | { ok: false; err: string; reason: 'timeout' | 'occupied' | 'git'; previous?: string };
 interface Options { auth?: GitAuth; timeoutMs?: number }
 

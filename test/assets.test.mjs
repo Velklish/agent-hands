@@ -3,7 +3,7 @@ import test from 'node:test';
 import path from 'node:path';
 import fs from 'node:fs';
 import {execFileSync} from 'node:child_process';
-import {brokenLinks,relativeLinks} from '../dist/layout/markdown.js';
+import {brokenLinks,relativeLinks} from './markdown-links.mjs';
 import {parseFrontmatter} from '../dist/layout/skills.js';
 import {scratch,put} from './fixtures.mjs';
 const files = dir=>fs.readdirSync(dir,{recursive:true}).map(f=>path.join(dir,f)).filter(f=>fs.statSync(f).isFile());

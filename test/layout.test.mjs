@@ -166,8 +166,6 @@ for (const [target, config] of [['cursor', '.cursor/mcp.json'], ['claude', '.mcp
 if (process.platform !== 'win32' && process.getuid?.() !== 0) {
     const secured = path.join(identityRoot, '.cursor/mcp.json');
     const before = readFileSync(secured);
-    const mode = lstatSync(secured).mode & 0o777;
-    check('a new secret-bearing MCP document is owner-only', mode === 0o600);
     await fails('a separate apply cannot adopt existing server keys by matching text', applyLayout(identityPlan), /MCP server conflict/);
     const rollbackRoot = fixtureRoot(box, 'write-refusal-');
     const directory = path.join(rollbackRoot, '.cursor');

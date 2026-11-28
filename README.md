@@ -4,10 +4,10 @@ Use one CLI or JavaScript import to find repositories and deliver selected rules
 
 ## Install
 
-Requires Node.js 26 or newer and Git. Once the `v0.1.1` release tag is published:
+Requires Node.js 26 or newer and Git. Install from the exact `v0.1.2` release tag once it is available:
 
 ```sh
-npm install --save-exact git+https://github.com/Velklish/agent-hands.git#v0.1.1
+npm install --save-exact git+https://github.com/Velklish/agent-hands.git#v0.1.2
 ```
 
 The tag includes compiled ESM and TypeScript declarations. No build step, global CLI, Git hook or npm release is required. The consuming project's lockfile records the resolved commit.
@@ -36,6 +36,8 @@ npx --no-install agent-hands apply --config layout.json --state cursor-state.jso
 
 Keep the state file in a trusted directory outside the workspace. Use one file per workspace and target. Reuse it to update owned files; apply empty lists with the same state to retire them. An existing unmanaged file or an edited owned file causes a refusal. Preview prints paths rather than configuration contents. See the [layout API](docs/reference/layout.md) and [bundled assets](assets/README.md).
 
+If writing or renaming the ownership record fails, `apply` rolls back layout changes before returning the error. A process interruption is different: see [manual recovery](docs/reference/layout.md#recover-an-interrupted-cli-apply) before retrying.
+
 ## Manage workspace hooks
 
 From a fresh consuming project, run the [bundled example](examples/hooks.mjs). It creates a sample workspace and a single configuration for Codex and Cursor.
@@ -58,5 +60,7 @@ The standalone [voice profile tool](profiles/my-voice/README.md) requires Python
 ## Development
 
 `npm ci --registry=https://registry.npmjs.org` installs locked dependencies. `npm run test:all -- --require-clean` runs the full Backslop gates once on a committed checkout. They check documentation, strict types, tracked distribution files against a fresh build, the Node and Python suites, Git and hook mutation probes, and clean installations. After source changes, run `npm run build` and commit the regenerated `dist/` files. `npm run test:package` checks the candidate tarball and simulates an exact-tag Git install in a temporary mirror. The release tag in the project stays separate from this mirror.
+
+`npm run test:package -- --version-only` compares the manifest, lockfile, install tag and current changelog heading without building or installing anything.
 
 [MIT](LICENSE), copyright Velklish.

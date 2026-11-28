@@ -4,6 +4,10 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 
+const pendingRefusal = 'Pending operation must refuse re-entry with the unfinished-operation diagnostic';
+const detects = (result, expected) => result.status === 1 && result.stderr.includes(expected);
+assert.equal(detects({status:1,stderr:'AssertionError: unrelated fixture failure'},pendingRefusal),false);
+
 const root = fs.mkdtempSync(path.join(os.tmpdir(),'planner-mutations-'));
 try {
   fs.cpSync('dist',path.join(root,'dist'),{recursive:true});
@@ -36,13 +40,13 @@ try {
     [native,registration,"if (!registrationPostcondition(request, before.settings ?? '{}')(after.settings))",'if (false)','unverified settings','neighbor mutation cannot confirm'],
     [native,registration,"if (!record(entry) || entry.installLocation !== request.directory || !isDeepStrictEqual(entry.source, { source: 'directory', path: request.directory }))",'if (false)','missing marketplace','installation alone is not a marketplace'],
     [native,registration,'const rows = installed[subject];','if (after.installations === null) return true; const rows = installed[subject];','missing installation','marketplace alone is not an installation'],
-    ['dist/hooks/hook-operation.js',operation,'    assertHookOperationIdle(scope);','    /* omitted */','re-entry into pending transaction','AssertionError'],
+    ['dist/hooks/hook-operation.js',operation,'    assertHookOperationIdle(scope);','    /* omitted */','re-entry into pending transaction',pendingRefusal],
   ]) {
     const target = path.join(root,module), original = fs.readFileSync(target,'utf8');
     const invoke = () => spawnSync(process.execPath,[suite],{cwd:root,encoding:'utf8'});
     assert.equal(original.split(from).length,2); assert.equal(invoke().status,0);
     fs.writeFileSync(target,original.replace(from,to));
-    const result = invoke(); assert.equal(result.status,1,reason); assert.ok(result.stderr.includes(expected),result.stderr);
+    const result = invoke(); assert.ok(detects(result,expected),`${reason}: ${result.stderr}`);
     fs.writeFileSync(target,original); console.log('Killed:',reason);
   }
 } finally { fs.rmSync(root,{recursive:true,force:true}); }

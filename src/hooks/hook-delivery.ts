@@ -1,6 +1,5 @@
 import { planHooks, type HookEntry, type HookPlan, type HookTarget } from './hook-plan.js';
 import { snapshot, type TargetChange } from './hook-journal.js';
-import { commitHookOperation, type OperationScope } from './hook-operation.js';
 import { sha256 } from '../layout/fs.js';
 import { format } from './format.js';
 
@@ -151,11 +150,4 @@ export function prepareHookDocument(spec: ManagedHooks): { changes: TargetChange
   structure.digest = after === null ? null : sha256(after);
   const next: Receipt = { ...previous,createdDocument,structure,released:[...released],entries:nextEntries };
   return { changes:[{ file:spec.document,before:document,after },{ file:spec.state,before:state,after:state === null && !next.entries.length && !next.released.length && !createdDocument ? null : JSON.stringify(next) }], shifted:plan.shifted,released:next.released };
-}
-
-export function deliverHooks(scope: Omit<OperationScope,'targets'>, documents: readonly ManagedHooks[], warnShift: () => void) {
-  const plans = documents.map(prepareHookDocument);
-  const changes = plans.flatMap(p => p.changes);
-  if (plans.some(p => p.shifted)) warnShift();
-  commitHookOperation({ ...scope,targets:changes.map(c => c.file) },changes);
 }

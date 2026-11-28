@@ -167,7 +167,7 @@ test('zone scan bounds parallel repositories and isolates a hung status and defa
   writeFileSync(path.join(root, 'repos/team/neighbor/new'), 'dirty');
   commit(path.join(root, 'repos/team/later'), 'local');
   const stub = stubGit(t, root, `
-    if (cmd === 'status' && cwd.endsWith('/hang-status') || cwd.endsWith('/hang-default')) {
+    if (cmd === 'status' && cwd.endsWith('/hang-status') || cmd === 'symbolic-ref' && cwd.endsWith('/hang-default')) {
       process.on('SIGTERM', () => {});
       await new Promise((resolve) => setTimeout(resolve, 60_000));
     }
@@ -176,11 +176,11 @@ test('zone scan bounds parallel repositories and isolates a hung status and defa
   const rows = await scanZone(root, names.map((name) => `team/${name}`));
   assert.ok(Date.now() - start < 25_000);
   const by = Object.fromEntries(rows.map((row) => [row.repo, row]));
-  for (const name of ['hang-status', 'hang-default']) {
-    assert.equal(by[`team/${name}`].readable, false);
-    assert.match(by[`team/${name}`].why, /Git timed out after 5 s/);
-  }
-  assert.equal(by['team/hang-default'].default, null);
+  assert.equal(by['team/hang-status'].readable, false);
+  assert.match(by['team/hang-status'].why, /Git timed out after 5 s/);
+  assert.equal(by['team/hang-default'].readable, true);
+  assert.equal(by['team/hang-default'].branch, 'main');
+  assert.equal(by['team/hang-default'].default, 'main');
   assert.equal(by['team/neighbor'].dirty, true);
   assert.equal(by['team/later'].ahead, 1);
   const starts = stub.calls().filter(({ cmd }) => cmd === 'symbolic-ref').map(({ cwd }) => path.basename(cwd));
@@ -192,4 +192,16 @@ test('an empty workspace returns an empty structured zone report', async (t) => 
   const root = fixture(t);
   assert.deepEqual(await scanZone(root), []);
   assert.deepEqual(await command(runRepositoryCommand, { root, routeHost })('zone'), { exit: 0, out: ['[]'], err: [] });
+});
+
+test('a local status root probe reports timeout rather than a missing checkout', posix, async t => {
+  const root = fixture(t);
+  const repo = seed(path.join(root,'repo'));
+  const stub = stubGit(t,root,`if (args.includes('--show-toplevel')) {
+    await new Promise(resolve => setTimeout(resolve,60_000));
+  }`);
+  const result = await localStatus(repo);
+  assert.equal(result.readable,false);
+  assert.deepEqual(result.issue,{code:'timeout',seconds:5});
+  assert.deepEqual(stub.calls().map(call => call.cmd),['rev-parse']);
 });

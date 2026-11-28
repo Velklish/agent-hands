@@ -324,7 +324,13 @@ export function readLayoutState(value) {
     }
     return { ...(target === undefined ? {} : { target }), files: ownedFiles, serverKeys: ownedKeys, createdMcp: created, ...(resets && { agentResets: resets }) };
 }
-export async function applyLayout(plan, previous = { files: {} }, options) {
+export function applyLayout(plan, previous, options) {
+    return apply(plan, previous, options);
+}
+export function applyLayoutWithOwnership(plan, previous, publish) {
+    return apply(plan, previous, undefined, publish);
+}
+async function apply(plan, previous = { files: {} }, options, publish) {
     const application = applications.get(plan);
     if (!application)
         throw new Error('Expected a plan returned by planLayout');
@@ -451,6 +457,7 @@ export async function applyLayout(plan, previous = { files: {} }, options) {
         const removed = writer.apply(assertCurrent, atomic);
         for (const rel of erased)
             rmSync(path.join(root, rel));
+        publish?.(nextState(writer.files));
         return [...removed, ...erased];
     }, { atomic });
     return { state: nextState(writer.files), written: writer.written, updated: writer.updated, removed, diagnostics };

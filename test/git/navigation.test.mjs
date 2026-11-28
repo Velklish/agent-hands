@@ -3,7 +3,8 @@ import { appendFileSync, existsSync, mkdirSync, readFileSync, symlinkSync, write
 import path from 'node:path';
 import { test } from 'node:test';
 import { isDiskPath, isUrl, parseUrl, routeUrl, urlAuthority, urlHost, httpsRepoUrl } from '../../dist/git/address.js';
-import { checkOrigin, createNavigation, discoverRoot, ensureWorkspaceDirs, probeDisk, runRepositoryCommand } from '../../dist/git/navigation.js';
+import { createNavigation, ensureWorkspaceDirs, runRepositoryCommand } from '../../dist/git/navigation.js';
+import { discoverRoot } from '../../dist/git/layout.js';
 import { checkout, command, commit, config, fixture, git, posix, routeHost, seed } from './fixture.mjs';
 
 const a = 'https://git.one.test/team/sub/project.git';
@@ -107,7 +108,7 @@ test('unreadable, missing, competing and multiple origin values do not prove ide
   const dir = seed(path.join(root, 'external/project'));
   const nav = createNavigation(options(root));
   await assert.rejects(nav.repoPath(one), { reason: 'missing' });
-  assert.doesNotThrow(() => checkOrigin(dir, one, routeHost, { allowMissing: true }));
+  assert.doesNotThrow(() => nav.verifyOrigin(dir, one, { allowMissing: true }));
   git(dir, 'remote', 'add', 'origin', one);
   await assert.rejects(nav.clone(two), { reason: 'mismatch' });
   git(dir, 'config', '--add', 'remote.origin.url', two);
@@ -116,7 +117,7 @@ test('unreadable, missing, competing and multiple origin values do not prove ide
   await assert.rejects(nav.clone(one), { reason: 'ambiguous' });
   appendFileSync(path.join(dir, '.git/config'), '\n[broken\n');
   await assert.rejects(nav.repoPath(one), { reason: 'unreadable' });
-  assert.throws(() => checkOrigin(dir, one, routeHost, { allowMissing: true }), { reason: 'unreadable' });
+  assert.throws(() => nav.verifyOrigin(dir, one, { allowMissing: true }), { reason: 'unreadable' });
 });
 
 test('namespace resolution wins over a sibling directory and does not hide rejected disk readings', async (t) => {
@@ -143,8 +144,8 @@ test('namespace resolution wins over a sibling directory and does not hide rejec
   const ignored = await nav.resolve('outside/missing');
   assert.equal(ignored.nsPath, 'outside/missing');
   assert.match(ignored.note, /outside the repository zones/);
-  assert.equal(probeDisk(root, 'outside/missing', root).exists, true);
-  assert.equal(probeDisk(root, 'team/not-cloned', root).exists, false);
+  assert.equal(ignored.disk.exists, true);
+  assert.equal((await nav.resolve('team/not-cloned')).disk.exists, false);
   assert.equal((await nav.resolve('repos/team/subgroup')).nsPath, 'team/subgroup');
   const run = command(runRepositoryCommand, options(root));
   for (const input of ['repos/team/subgroup', 'team/subgroup', 'external/partial']) {

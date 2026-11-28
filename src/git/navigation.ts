@@ -8,9 +8,6 @@ import { freshenRepo } from './fresh.js';
 import { gitClone, gitRun, gitToplevel } from './process.js';
 import { scanZone } from './state.js';
 
-export { discoverRoot, WORKSPACE_DIRS };
-export type { RouteHost };
-
 export function ensureWorkspaceDirs(root: string) {
   for (const name of WORKSPACE_DIRS) mkdirSync(path.join(root, name), { recursive: true });
 }
@@ -24,7 +21,7 @@ export class NavigationError extends Error {
   constructor(message: string, readonly candidates: Candidate[] = [], readonly problem: NavigationProblem = { code: 'other' }) { super(message); }
 }
 
-export function probeDisk(root: string, target: string, cwd = process.cwd()) {
+function probeDisk(root: string, target: string, cwd = process.cwd()) {
   const abs = path.resolve(cwd, target);
   return { abs, nsPath: nsUnderZone(root, abs), exists: isDirectory(abs), reserved: underTakenZoneName(root, abs) };
 }
@@ -41,15 +38,11 @@ function workZone(root: string | null, abs: string | null, includeZoneRoot = fal
   });
 }
 
-export function enclosingZone(root: string, abs: string, top: string | null) {
+function enclosingZone(root: string, abs: string, top: string | null) {
   if (!top) return null;
   const realRoot = realPath(root);
   const zone = workZone(path.resolve(root), path.resolve(abs), true) ?? workZone(realRoot, realPath(abs), true);
   return zone && !workZone(realRoot, realPath(top)) ? zone : null;
-}
-
-export function isEnclosingRepo(root: string, abs: string, top: string | null) {
-  return enclosingZone(root, abs, top) !== null;
 }
 
 export class OriginError extends NavigationError {
@@ -60,7 +53,7 @@ export class OriginError extends NavigationError {
   }
 }
 
-export function checkOrigin(abs: string, url: string, routeHost: RouteHost, { allowMissing = false } = {}) {
+function checkOrigin(abs: string, url: string, routeHost: RouteHost, { allowMissing = false } = {}) {
   if (!isCloneDir(abs)) return;
   const metadata = path.join(abs, '.git');
   const directory = isDirectory(metadata);
@@ -231,7 +224,7 @@ export function createNavigation({ root: explicitRoot, cwd = process.cwd(), rout
   return { resolve, clone, repoPath, fresh, locateCheckout, verifyCheckoutRoot, verifyOrigin, scan: (namespaces?: readonly string[]) => scanZone(root, namespaces) };
 }
 
-export const REPOSITORY_HELP = 'clone <name|namespace|URL> | path <name|path|URL> [--clone] [--fresh] | fresh [name|path] | zone';
+const REPOSITORY_HELP = 'clone <name|namespace|URL> | path <name|path|URL> | fresh [name|path] | zone';
 
 export async function runRepositoryCommand(
   options: NavigationOptions,

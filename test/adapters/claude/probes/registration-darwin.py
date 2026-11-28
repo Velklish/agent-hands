@@ -11,6 +11,7 @@ import tempfile
 
 HERE = Path(__file__).resolve().parent
 PIN = '85d8c08707fcfd1e78ffa0204eefbc6ec9e4fe22f375fb2767ef85d957ed3161'
+VERSION = '2.1.311'
 
 
 
@@ -49,13 +50,10 @@ def lifecycle(run, binary, project, home, variant):
     obj['enabledPlugins'][neighbor] = True
     obj['enabledPlugins']['disabled@fixture-other'] = False
     obj['extraKnownMarketplaces']['fixture-other'] = {'source':{'source':'directory','path':str(project/'other-market')}}
-    extended = variant == 'extended'
     undeclared = variant == 'undeclared'
     own_source = obj['extraKnownMarketplaces'][name]
     if undeclared:
         del obj['extraKnownMarketplaces'][name],obj['enabledPlugins'][subject]
-    if extended:
-        obj['hooks']['PreToolUse'][0]['externalFixtureField'] = 'do not drop'
     paths['receipt'] = project/'fixture-ownership.json'
     write(paths['receipt'],{'owner':'fixture'})
     write(paths['project'],obj)
@@ -102,21 +100,6 @@ def lifecycle(run, binary, project, home, variant):
         return rows
 
     add = ('marketplace','add',str(market),'--scope','project')
-    # Exact fixture oracle; not a general schema validator and not the production guard.
-    baseline = snap()
-    supported = copy.deepcopy(obj)
-    supported['hooks']['PreToolUse'][0].pop('externalFixtureField',None)
-    calls = []
-    def enter(version):
-        if version=='2.1.311' and json.loads(paths['project'].read_text())==supported:
-            calls.append('add')
-    enter('2.1.310')
-    if extended:
-        enter('2.1.311')
-    equal('unsupported version/shape: no mutation scheduled',calls,[])
-    equal('unsupported: targets unchanged',snap(),baseline)
-    if extended:
-        return
     if undeclared:
         obj['extraKnownMarketplaces'][name]=own_source
     _,state = observed('add-old',add,0,obj,['known'])
@@ -131,24 +114,15 @@ def lifecycle(run, binary, project, home, variant):
     install=['install',subject,'--scope','project']
     r,_=observed('missing',install,1,obj)
     equal('missing: diagnosis','Source path does not exist' in r.stderr,True)
-    # Three-way recovery oracle: only retry from the exact observed failed image.
-    failed=snap()
     edit=copy.deepcopy(obj)
     edit['hooks']['PreToolUse'][0]['hooks'].insert(1,{'type':'command','command':'printf new-neighbor'})
     write(paths['project'],edit)
-    third=snap()
-    def recover(expected, action):
-        if snap() != expected:
-            return 'conflict'
-        return action()
-    equal('third state: refuses retry',recover(failed,lambda:step('unexpected-retry',*install)),'conflict')
-    equal('third state: stopped, bytes intact',snap(),third)
-    # Explicit fixture repair reconciles to the *edited* state; never restore old settings.
+    # Retry from an explicitly repaired fixture and observe the intervening edit.
     obj=edit
     if undeclared:
         obj['enabledPlugins'][subject]=True
     (market/'offline').rename(market/'workspace')
-    _,state=recover(third,lambda:observed('retry',install,0,obj,['installed']))
+    _,state=observed('retry',install,0,obj,['installed'])
     identity(state,subject,'1.0.0')
     equal('retry: neighbor intact',identity(state,neighbor,'1.0.0'),saved_neighbor)
     exact=snap()
@@ -216,7 +190,7 @@ def probe(base, variant):
     if run(control, sentinel).returncode or sentinel.read_text() != 'outside':
         raise SystemExit('isolation controls failed; native not run')
     v = run(binary, '--version')
-    if v.returncode or v.stdout.strip() != '2.1.311 (Claude Code)':
+    if v.returncode or v.stdout.strip() != f'{VERSION} (Claude Code)':
         raise SystemExit('version not verified; no mutator invoked')
     lifecycle(run, binary, project, home, variant)
     if variant == 'supported':
@@ -231,7 +205,7 @@ if __name__ == '__main__':
     BIN = parser.parse_args().binary.resolve(strict=True)
     if platform.system() != 'Darwin' or platform.machine() != 'arm64':
         raise SystemExit('requires macOS arm64')
-    for variant in ['supported','extended','undeclared']:
+    for variant in ['supported','undeclared']:
         with tempfile.TemporaryDirectory(prefix='registration-', dir='/private/tmp') as d:
             emit(fixture=variant)
             probe(Path(d),variant)

@@ -50,5 +50,4 @@ export type Slot = {
     location: Location;
 };
 export declare function planHooks(input: HookInput): HookPlan;
-export declare function planHooksFromUnknown(input: unknown): HookPlan;
 export {};

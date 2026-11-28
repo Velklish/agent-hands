@@ -491,39 +491,22 @@ class SourceTests(unittest.TestCase):
                 return [] if '--archived' in args else [{'id': 't'}]
             if '--after-seq' not in args:
                 events = []
-                for number, (initiator, sender) in enumerate([('user', None), ('system', None), ('user', 'other')], 1):
+                for number, (initiator, sender) in enumerate([('user', None), ('system', None), ('user', 'other'), ('user', None)], 1):
                     events.append({'id': str(number), 'seq': number, 'createdAt': '2026-01-01T00:00:00Z',
                         'type': 'client/turn/requested', 'data': {'requestId': str(number), 'source': 'tell',
                         'initiator': initiator, 'senderThreadId': sender, 'systemMessageKind': 'unlabeled',
                         'input': [{'type': 'text', 'text': 'Synthetic request'}]}})
                 return events
-            if args[-1] == '3':
-                return [{'seq': 4, 'type': 'turn/input/accepted', 'data': {'clientRequestId': '1'}}]
+            if args[-1] == '4':
+                return [{'seq': 4 + number, 'type': 'turn/input/accepted', 'data': {'clientRequestId': str(number)}}
+                        for number in (1, 2, 3)]
             return []
         report = collect_bb(runner=runner)
         self.assertEqual('ready', report['status'])
         self.assertEqual(['1'], [m['id'] for m in report['messages']])
         self.assertEqual(2, report['stats']['excluded_origin'])
+        self.assertEqual(1, report['stats']['unaccepted_requests'])
         self.assertTrue(any('--archived' in call for call in calls))
-
-    def test_bb_child_thread_keeps_human_followup_and_excludes_agent_request(self):
-        def runner(args):
-            if args[2] == 'list':
-                return [] if '--archived' in args else [{'id': 'child', 'parentThreadId': 'parent'}]
-            if '--after-seq' in args:
-                return []
-            events = []
-            for number, initiator in enumerate(('agent', 'user'), 1):
-                events.append({'id': str(number), 'seq': number, 'createdAt': '2026-01-01T00:00:00Z',
-                    'type': 'client/turn/requested', 'data': {'requestId': str(number), 'source': 'tell',
-                    'initiator': initiator, 'senderThreadId': 'parent' if initiator == 'agent' else None,
-                    'systemMessageKind': 'unlabeled', 'input': [{'type': 'text', 'text': initiator + ' message'}]}})
-                events.append({'id': 'accepted-' + str(number), 'seq': number + 2,
-                               'type': 'turn/input/accepted', 'data': {'clientRequestId': str(number)}})
-            return events
-        report = collect_bb(runner=runner)
-        self.assertEqual(['user message'], [message['text'] for message in report['messages']])
-        self.assertEqual(1, report['stats']['excluded_origin'])
 
     def test_bb_retains_provider_identity_from_accepted_and_completed_events(self):
         def runner(args):

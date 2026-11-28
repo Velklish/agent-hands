@@ -27,17 +27,21 @@ export function gitLabClient(host, { token, timeoutMs = API_TIMEOUT_MS, request 
         if (!url?.href.startsWith(base))
             throw new GitLabError('GitLab API path leaves /api/v4/', { code: 'path' });
         const headers = token ? { 'PRIVATE-TOKEN': token } : {};
+        const signal = AbortSignal.timeout(timeoutMs);
+        const isTimeout = (error) => signal.aborted || (error instanceof Error && error.name === 'TimeoutError');
+        const timeoutError = () => new GitLabError(`Could not reach ${host}: timed out after ${timeoutMs / 1000} s`, { code: 'network', timeout: true, detail: 'Request timed out' });
         let response;
         try {
-            response = await request(url.href, { headers, redirect: 'error', signal: AbortSignal.timeout(timeoutMs) });
+            response = await request(url.href, { headers, redirect: 'error', signal });
         }
         catch (e) {
             if (soft)
                 return null;
-            const timeout = e instanceof Error && e.name === 'TimeoutError';
+            if (isTimeout(e))
+                throw timeoutError();
             const causeCode = e instanceof Error && isRecord(e.cause) ? e.cause.code : undefined;
             const detail = typeof causeCode === 'string' ? causeCode : e instanceof Error ? e.message : String(e);
-            throw new GitLabError(`Could not reach ${host}: ${timeout ? `timed out after ${timeoutMs / 1000} s` : detail}`, { code: 'network', timeout, detail });
+            throw new GitLabError(`Could not reach ${host}: ${detail}`, { code: 'network', timeout: false, detail });
         }
         if (!response.ok) {
             if (soft)
@@ -48,9 +52,11 @@ export function gitLabClient(host, { token, timeoutMs = API_TIMEOUT_MS, request 
             const json = await response.json();
             return { json, headers: response.headers };
         }
-        catch {
+        catch (error) {
             if (soft)
                 return null;
+            if (isTimeout(error))
+                throw timeoutError();
             throw new GitLabError(`Invalid JSON from GitLab: ${url.href}`, { code: 'json' });
         }
     }

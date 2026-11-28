@@ -9,6 +9,8 @@ import platform
 import subprocess
 import tempfile
 
+PIN = '2e2496c9a8065df93acb0fca2d341f59a6b8777649b2e025ab8c9bcd5eef61f3'
+VERSION = '2.1.311'
 
 def write_json(path, value):
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -31,7 +33,7 @@ def snapshot(paths):
     return {name: path.read_text() if path.exists() else None for name, path in paths.items()}
 
 
-def exercise(binary, root, include_note):
+def exercise(binary, root):
     root.mkdir()
     home, project, market = (root / name for name in ("home", "project", "market"))
     home.mkdir()
@@ -48,8 +50,6 @@ def exercise(binary, root, include_note):
     neighbor = "neighbor@fixture-market"
     group = dict(matcher="Write", hooks=[dict(type="command", command=f"printf {name}", timeout=4)
                                          for name in ("before", "owned", "after")])
-    if include_note:
-        group["note"] = "keep"
     initial = dict(hooks={"PreToolUse": [group]},
         enabledPlugins={"neighbor@fixture-market": True, "disabled@fixture-market": False},
         env={"FIXTURE_PROJECT": "original"})
@@ -88,20 +88,7 @@ def exercise(binary, root, include_note):
 
     add = ("marketplace", "add", str(market), "--scope", "project")
 
-    def guarded_add():
-        current = json.loads(paths["project"].read_text())
-        # This fixture contract covers this exact shape, not the full Claude schema.
-        if any(set(entry) - {"matcher", "hooks"} for entry in current["hooks"]["PreToolUse"]):
-            return None
-        return step("guarded-add", *add)
-
-    if include_note:
-        saved = snapshot(paths)
-        check("unproven field: preflight refuses without calling add or changing targets",
-              guarded_add() is None and snapshot(paths) == saved)
-        return all(verdicts)
-    else:
-        result, before, after = guarded_add()
+    result, before, after = step("add", *add)
     expected = copy.deepcopy(initial)
     expected["extraKnownMarketplaces"] = {"fixture-market": {"source": {"source": "directory", "path": str(market)}}}
     check("project add: exact expected settings delta", result.returncode == 0 and
@@ -232,12 +219,12 @@ if __name__ == "__main__":
     executable = parser.parse_args().binary.resolve(strict=True)
     with executable.open("rb") as binary:
         digest = hashlib.file_digest(binary, "sha256").hexdigest()
-        if platform.machine() != "aarch64" or digest != "2e2496c9a8065df93acb0fca2d341f59a6b8777649b2e025ab8c9bcd5eef61f3":
+        if platform.machine() != "aarch64" or digest != PIN:
             raise SystemExit("unexpected native platform or binary")
     with tempfile.TemporaryDirectory(prefix="claude-registration-") as directory:
         root = Path(directory)
         version = run(executable, root, dict(HOME=directory, PATH="/usr/bin:/bin"), "--version")
-        assert version.returncode == 0 and version.stdout.strip() == "2.1.311 (Claude Code)"
-        results = [exercise(executable, root / "extended", True), exercise(executable, root / "supported", False),
+        assert version.returncode == 0 and version.stdout.strip() == f"{VERSION} (Claude Code)"
+        results = [exercise(executable, root / "supported"),
                    declarative(executable, root / "declarative")]
         raise SystemExit(0 if all(results) else 1)

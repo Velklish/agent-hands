@@ -119,3 +119,10 @@ application fails and rolls back instead of reporting success with the wrong per
 See [bundled instructions and example](../../assets/README.md) for a nonempty rule and skill selection.
 Run `npm run test:layout` for the strict build, declaration consumer, native format fixtures and
 adapter isolation checks. These tests do not launch agents or verify a harness's discovery on startup.
+The shared parser suite covers invalid skill frontmatter. The layout suite checks that a mislabeled skill reports its source and leaves existing output unchanged. The asset suite checks Markdown links in the package archive; that checker is not part of the published API.
+
+### Recover an interrupted CLI apply
+
+For a handled ownership write or rename failure, the CLI restores the prior layout files and modes and leaves the prior ownership file in place. After correcting the I/O failure, retry with the same `--state` path. The temporary record is beside the ownership file; publishing it does not rename across filesystems.
+
+The CLI does not journal layout changes for process interruption. If the process dies before publication, it can leave partial output and a `<state>.lock` file. Do not promote that file or use a different state path to adopt output. Confirm the original process is gone, then restore affected files, modes and the ownership record to the pre-apply state from a trusted backup (or remove only outputs independently verified as created by this attempt). If you cannot verify the prior state, stop rather than deleting unknown files. Remove the abandoned lock only after restoring the prior state, and retry with the original state path. The same backup procedure applies if a separate I/O failure prevents rollback.

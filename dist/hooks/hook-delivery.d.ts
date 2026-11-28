@@ -1,6 +1,5 @@
 import { type HookEntry, type HookTarget } from './hook-plan.js';
 import { type TargetChange } from './hook-journal.js';
-import { type OperationScope } from './hook-operation.js';
 export interface ManagedHooks {
     readonly target: HookTarget;
     readonly document: string;
@@ -27,4 +26,3 @@ export declare function prepareHookDocument(spec: ManagedHooks): {
     shifted: boolean;
     released: readonly string[];
 };
-export declare function deliverHooks(scope: Omit<OperationScope, 'targets'>, documents: readonly ManagedHooks[], warnShift: () => void): void;

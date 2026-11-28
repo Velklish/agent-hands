@@ -11,6 +11,10 @@ export type FreshWarning = {
 } | {
     code: 'no-origin' | 'unknown-default';
 } | {
+    code: 'local-timeout';
+    command: string;
+    timeoutMs: number;
+} | {
     code: 'fetch';
     issue: Issue;
 } | {
@@ -51,9 +55,10 @@ export declare function defaultBranch(repoAbs: string, run?: (...args: string[])
 export declare function readDefaultBranch(repoAbs: string): string | null;
 export interface FreshOptions {
     timeoutMs?: number;
+    localTimeoutMs?: number;
     observeOnly?: boolean;
     deadline?: number;
     auth?: GitAuth | (() => GitAuth);
 }
-export declare function freshenRepo(repoAbs: string, { timeoutMs, observeOnly, deadline, auth }?: FreshOptions): FreshResult<FreshWarning>;
+export declare function freshenRepo(repoAbs: string, { timeoutMs, localTimeoutMs, observeOnly, deadline, auth }?: FreshOptions): FreshResult<FreshWarning>;
 export {};

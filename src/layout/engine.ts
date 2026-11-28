@@ -327,7 +327,16 @@ export function readLayoutState(value: unknown): LayoutState {
   return { ...(target === undefined ? {} : { target }), files: ownedFiles, serverKeys: ownedKeys, createdMcp: created, ...(resets && {agentResets:resets}) };
 }
 
-export async function applyLayout(plan: LayoutPlan, previous: LayoutState = { files: {} }, options?: LayoutApplyOptions): Promise<LayoutResult> {
+export function applyLayout(plan: LayoutPlan, previous?: LayoutState, options?: LayoutApplyOptions): Promise<LayoutResult> {
+  return apply(plan, previous, options);
+}
+
+export function applyLayoutWithOwnership(plan: LayoutPlan, previous: LayoutState | undefined, publish: (state: LayoutState) => void) {
+  return apply(plan, previous, undefined, publish);
+}
+
+async function apply(plan: LayoutPlan, previous: LayoutState = { files: {} }, options?: LayoutApplyOptions,
+  publish?: (state: LayoutState) => void): Promise<LayoutResult> {
   const application = applications.get(plan);
   if (!application) throw new Error('Expected a plan returned by planLayout');
   const requestedStage = options === undefined ? undefined : fields(options,'layout apply options',['stage']).stage;
@@ -423,6 +432,7 @@ export async function applyLayout(plan: LayoutPlan, previous: LayoutState = { fi
   const removed = await writer.transaction(extra, async () => {
     const removed = writer.apply(assertCurrent, atomic);
     for (const rel of erased) rmSync(path.join(root, rel));
+    publish?.(nextState(writer.files));
     return [...removed, ...erased];
   }, { atomic });
   return { state: nextState(writer.files), written: writer.written, updated: writer.updated, removed, diagnostics };

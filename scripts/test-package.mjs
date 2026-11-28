@@ -5,13 +5,19 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { packageVersion } from './package-version.mjs';
 
-const source = process.cwd(), temp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(),'agent-hands-install-')));
+const source = process.cwd();
+const version = packageVersion(source);
+if (process.argv.includes('--version-only')) {
+  console.log(`Package version ${version} matches the lockfile, install tag and changelog`);
+  process.exit(0);
+}
+const temp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(),'agent-hands-install-')));
 const env = { ...process.env, npm_config_registry:'https://registry.npmjs.org', npm_config_cache:path.join(temp,'cache'), NODE_PATH:'', GIT_CONFIG_NOSYSTEM:'1', GIT_CONFIG_GLOBAL:os.devNull };
 function run(cmd,args,cwd=source) { return execFileSync(cmd,args,{cwd,env,encoding:'utf8',stdio:['ignore','pipe','pipe']}).trim(); }
 const read = file => fs.readFileSync(file,'utf8');
 const write = (file, text) => fs.writeFileSync(file,text);
-const version = JSON.parse(read('package.json')).version;
 const sha = run('git',['rev-parse','HEAD']);
 const packed = process.env.PACK_DESTINATION || temp;
 function smoke(spec,label) {
@@ -36,11 +42,19 @@ function smoke(spec,label) {
   const config=['--config','layout.json','--state','cursor-state.json'];
   assert.equal(JSON.parse(cli('apply',...config)).updated.length,0);
   const rule = path.join(project,'example-work/.agents/rules/cursor/0001.md');
+  checkLayoutRollback(project, node);
   write(rule,'manual edit'); assert.throws(()=>cli('apply',...config)); assert.equal(read(rule),'manual edit');
   const root = path.join(project,'workspace'); fs.mkdirSync(root); write(path.join(project,'asset-example.mjs'),block('assets/README.md'));
   assert.equal(JSON.parse(node('asset-example.mjs',root)).target,'cursor');
   const repo = path.join(root,'repos/group/example'); run('git',['init','-q',repo]);write(path.join(project,'repos.json'),JSON.stringify({root}));
   assert.equal(cli('path','--config','repos.json','example'),repo);
+  const help = cli('--help');
+  assert.match(help,/^agent-hands path --config FILE TARGET$/m);
+  assert.doesNotMatch(help,/--clone|--fresh/);
+  assert.ok(Array.isArray(JSON.parse(cli('zone','--config','repos.json'))));
+  assert.equal(cli('clone','--config','repos.json','example'),repo);
+  assert.deepEqual(JSON.parse(cli('fresh','--config','repos.json','example')).state.warnings,[{code:'no-origin'}]);
+  for (const flag of ['--clone','--fresh']) assert.throws(()=>cli('path','--config','repos.json','example',flag),{status:1});
   assert.equal(node('--input-type=module','-e',`import {createNavigation} from 'agent-hands';console.log((await createNavigation({root:${JSON.stringify(root)},routeHost:()=>undefined}).repoPath('example')).abs)`),repo);
   const hookConfig = path.join(project,'hooks.json');
   const batch = JSON.parse(read(hookConfig));
@@ -144,6 +158,70 @@ planLayout({...input,target:'unknown'});`);
   // Use an external compiler, resolving declarations only from the installed project.
   run(process.execPath,[path.join(source,'node_modules/typescript/bin/tsc'),'--ignoreConfig','--strict','--noEmit','--module','NodeNext','consumer.mts'],project);
   console.log(`${label}: CLI, root JavaScript, strict TypeScript, state migration, interrupted batch recovery, orphan reconciliation and installed examples passed`);
+}
+function checkLayoutRollback(project, node) {
+  write(path.join(project,'fail-layout-state.mjs'), `import fs from 'node:fs';import path from 'node:path';import {syncBuiltinESMExports} from 'node:module';
+const state=path.resolve(process.argv.at(-1));
+const {openSync,writeFileSync,renameSync}=fs;
+let lock;
+fs.openSync=(file,...args)=>{const fd=openSync(file,...args);if(file===state+'.lock')lock=fd;return fd;};
+fs.writeFileSync=(file,...args)=>{if(process.env.AH_FAIL==='write' && file===lock)throw Error('ownership write failed');return writeFileSync(file,...args);};
+fs.renameSync=(from,to)=>{if(from===state+'.lock' && to===state)throw Error('ownership rename failed');return renameSync(from,to);};
+syncBuiltinESMExports();`);
+  for (const failure of ['write','rename']) {
+    const root=path.join(project,`rollback-${failure}`);
+    const config=path.join(project,`rollback-${failure}.json`);
+    const state=path.join(project,`rollback-${failure}.state`);
+    const source=path.join(project,`source-${failure}.md`);
+    const retired=path.join(project,`retired-${failure}.md`);
+    const skill=path.join(project,`rollback-${failure}-sources`,'sample');
+    const helper=path.join(skill,'support.sh');
+    const output=path.join(root,'.agents/rules/cursor/0001.md');
+    const removed=path.join(root,'.agents/rules/cursor/0002.md');
+    const copied=path.join(root,'.cursor/skills/sample/support.sh');
+    fs.mkdirSync(root);
+    fs.mkdirSync(skill,{recursive:true});
+    write(path.join(skill,'SKILL.md'),'---\nname: sample\ndescription: Synthetic rollback fixture.\n---\n');
+    write(helper,'mode witness');
+    write(source,'first');
+    write(retired,'retire on update');
+    const select=rules=>write(config,JSON.stringify({root,target:'cursor',rules,skills:[{name:'sample',dirAbs:skill}],servers:[],subagents:[]}));
+    select([source,retired]);
+    const args=['node_modules/agent-hands/bin/agent-hands.js','apply','--config',config,'--state',state];
+    const fail=()=>assert.throws(()=>execFileSync(process.execPath,['--import','./fail-layout-state.mjs',...args],
+      {cwd:project,env:{...env,AH_FAIL:failure},stdio:['ignore','pipe','pipe']}),
+      error=>error.status===1 && error.stderr.toString().includes(`ownership ${failure} failed`));
+    fail();
+    for (const file of [state,state+'.lock',output,removed,copied]) assert.equal(fs.existsSync(file),false,file);
+    fs.mkdirSync(path.dirname(output),{recursive:true});
+    write(output,'first');
+    assert.throws(()=>node(...args),{status:1});
+    assert.equal(read(output),'first');
+    assert.equal(fs.existsSync(state),false);
+    fs.unlinkSync(output);
+    node(...args);
+    const before=read(state), stateMode=fs.statSync(state).mode;
+    if (process.platform!=='win32') { fs.chmodSync(output,0o640); fs.chmodSync(copied,0o640); fs.chmodSync(helper,0o755); }
+    const mode=fs.statSync(output).mode;
+    const removedMode=fs.statSync(removed).mode;
+    const copiedMode=fs.statSync(copied).mode;
+    write(source,'second');
+    select([source]);
+    fail();
+    assert.equal(read(output),'first');
+    assert.equal(fs.statSync(output).mode,mode);
+    assert.equal(read(state),before);
+    assert.equal(fs.statSync(state).mode,stateMode);
+    assert.equal(read(removed),'retire on update');
+    assert.equal(fs.statSync(removed).mode,removedMode);
+    assert.equal(read(copied),'mode witness');
+    assert.equal(fs.statSync(copied).mode,copiedMode);
+    assert.equal(fs.existsSync(state+'.lock'),false);
+    node(...args);
+    assert.equal(read(output),'second');
+    assert.equal(fs.existsSync(removed),false);
+    if (process.platform!=='win32') assert.equal(fs.statSync(copied).mode & 0o111,0o111);
+  }
 }
 try {
   const [pack]=JSON.parse(run('npm',['pack','--ignore-scripts','--json','--pack-destination',packed]));

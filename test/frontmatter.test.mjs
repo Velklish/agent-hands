@@ -63,7 +63,7 @@ const valid = [
     }
 }
 
-test('all four targets preserve selected skill bytes and reject invalid updates before writing', async t => {
+test('all four targets preserve selected skill bytes', async t => {
     const dir = scratch(t), root = path.join(dir, 'workspace'); fs.mkdirSync(root);
     const sources = ['first','second','third'].map((source,i) => {
         const name = `skill-${i}`;
@@ -71,7 +71,6 @@ test('all four targets preserve selected skill bytes and reject invalid updates 
         const bytes = md(`name: ${name}\ndescription: >-\n  task: first line\n  second line\nmetadata:\n  version: 2`);
         return { name, source, dirAbs, bytes, file: put(dirAbs,'SKILL.md',bytes) };
     });
-    const files = [];
     for (const target of ['claude','cursor','codex','opencode']) {
         const options = input(root,target,{skills:sources.map(({bytes,file,...entry})=>entry)});
         const initial = await applyLayout(planLayout(options));
@@ -82,13 +81,19 @@ test('all four targets preserve selected skill bytes and reject invalid updates 
         for (const item of sources) {
             const destination = path.join(root,`.${target}/skills/${item.name}/SKILL.md`);
             assert.equal(fs.readFileSync(destination,'utf8'),item.bytes);
-            files.push([destination,item.bytes]);
-            for (const [label,yaml,reason] of invalid) {
-                fs.writeFileSync(item.file,md(yaml.replaceAll('sample',item.name)));
-                assert.throws(()=>planLayout(options),error=>error.message.startsWith(`${item.source}: ${item.file}:`) && /SKILL.md:\d+:\d+/.test(error.message) && (label==='dirname-mismatch'?/different/.test(error.message):reason.test(error.message)));
-                for (const [file,bytes] of files) assert.equal(fs.readFileSync(file,'utf8'),bytes);
-            }
-            fs.writeFileSync(item.file,item.bytes);
         }
     }
+});
+
+test('a mislabeled source fails planning with source context and no output writes', async t => {
+    const dir = scratch(t), root = path.join(dir,'workspace'); fs.mkdirSync(root);
+    const dirAbs = path.join(dir,'fixture','sample'), bytes = md('name: sample\ndescription: details');
+    const file = put(dirAbs,'SKILL.md',bytes);
+    const options = input(root,'cursor',{skills:[{name:'sample',source:'fixture source',dirAbs}]});
+    await applyLayout(planLayout(options));
+    fs.writeFileSync(file,md('name: different\ndescription: details'));
+    assert.throws(()=>planLayout(options),error=>error.message.startsWith(`fixture source: ${file}:`) &&
+        /SKILL.md:\d+:\d+: frontmatter:.*different.*sample/.test(error.message));
+    assert.equal(fs.readFileSync(path.join(root,'.cursor/skills/sample/SKILL.md'),'utf8'),bytes);
+    assert.deepEqual(fs.readdirSync(root),['.cursor']);
 });

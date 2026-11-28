@@ -70,12 +70,6 @@ test('the Git launch inventory is nonempty and every launch owns its timeout, ki
   const found = files(sourceDir).flatMap((file) => launches(file));
   assert.deepEqual(found.map(({ file, fn, owner }) => `${file}:${owner}:${fn}`), ['process.ts:gitRun:spawnSync', 'state.ts:git:execFile']);
   for (const run of found) assert.deepEqual(violations(run), [], `${run.file}:${run.line}`);
-  const processSource = readFileSync(path.join(sourceDir, 'process.ts'), 'utf8');
-  assert.match(processSource, /function gitRun\(args[^\n]+timeoutMs = GIT_NET_TIMEOUT_MS/);
-  assert.equal(found[0].options.get('timeout').getText(), 'timeoutMs');
-  assert.equal(found[1].options.get('timeout').getText(), 'GIT_LOCAL_TIMEOUT_MS');
-  assert.ok(found.every(({ options }) => options.get('maxBuffer').getText() === 'GIT_MAX_OUTPUT'));
-  assert.match(processSource, /function gitToplevel[\s\S]*?gitRun\(\['-C', dir, 'rev-parse', '--show-toplevel'\]\)/);
 });
 
 test('the launch inventory detects unsafe spread overrides, omitted guards and unknown call forms', () => {

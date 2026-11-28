@@ -301,6 +301,31 @@ test('a hanging fetch is killed at its timeout and one deadline bounds later Git
     const expired = freshenRepo(dir, { timeoutMs: 3000, deadline: 3900 });
     assert.equal(expired.fetchOk, false);
     assert.equal(expired.branch, null);
+    assert.deepEqual(expired.warnings.slice(0, 2), [
+      { code: 'fetch', issue: { timeoutMs: 900 } },
+      { code: 'local-timeout', command: 'symbolic-ref', timeoutMs: 0 },
+    ]);
     assert.deepEqual(stub.calls().map(({ cmd }) => cmd), ['rev-parse', 'remote', 'fetch']);
   } finally { Date.now = clock; }
+});
+
+test('a timed-out setup probe is not evidence of a missing checkout or origin', posix, (t) => {
+  const root = fixture(t);
+  const dir = checkout(seed(path.join(root, 'origin')), path.join(root, 'work'));
+  const stub = stubGit(t, root, `if (cmd === process.env.GIT_TEST_HANG_LOCAL) {
+    await new Promise((resolve) => setTimeout(resolve, 60_000));
+  }`);
+  const previous = process.env.GIT_TEST_HANG_LOCAL;
+  try {
+    for (const command of ['rev-parse', 'remote']) {
+      stub.reset();
+      process.env.GIT_TEST_HANG_LOCAL = command;
+      assert.deepEqual(freshenRepo(dir, { localTimeoutMs: 1000 }).warnings,
+        [{ code: 'local-timeout', command, timeoutMs: 1000 }]);
+      assert.ok(!stub.calls().some(({ cmd }) => cmd === 'fetch'));
+    }
+  } finally {
+    if (previous === undefined) delete process.env.GIT_TEST_HANG_LOCAL;
+    else process.env.GIT_TEST_HANG_LOCAL = previous;
+  }
 });

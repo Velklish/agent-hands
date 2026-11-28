@@ -7,7 +7,6 @@ import { applyTargets, rollbackTargets, snapshot } from '../../dist/hooks/hook-j
 import { assertHookOperationIdle } from '../../dist/hooks/hook-operation.js';
 import { applyWorkspaceHooks, planWorkspaceHooks, inspectWorkspaceHookOperation } from 'agent-hands';
 import { put, scratch } from '../fixtures.mjs';
-import { deliverHooks } from '../../dist/hooks/hook-delivery.js';
 
 function refused(action,expected) {
   try { action(); return false; } catch (error) { return !expected || expected.test(error.message); }
@@ -32,14 +31,12 @@ try {
   check('another project detects the account journal before publishing pointers',refused(() => assertHookOperationIdle(scope)));
   rmSync(path.join(root,'pending.json'));
 
-  const document = path.join(root,'settings');
-  const receipt = path.join(root,'receipt');
-  const spec = { target:'claude',document,state:receipt,intents:[{ owner:'subject',event:'Example',shell:{},callback:{ type:'command',command:'one' } }] };
-  const deliveryScope = { directory:path.join(root,'operations'),pointers:[path.join(root,'pointer')] };
-  const deliver = () => deliverHooks(deliveryScope,[spec],() => {});
   const duplicates = '{"field":"a","field":"b"}';
-  writeFileSync(document,duplicates);
-  const lossless = refused(deliver);
+  const document = put(root,'.claude/settings.json',duplicates);
+  const receipt = path.join(root,'.agent-hands/hooks/claude/ownership.json');
+  const deliver = () => applyWorkspaceHooks({root,target:'claude',enabled:true,
+    hooks:[{owner:'subject',event:'SessionStart',command:'one'}]});
+  const lossless = refused(deliver,/Unsupported hook document encoding/);
   check('ambiguous JSON spelling prevents delivery before resaving user values',lossless && snapshot(document) === duplicates && snapshot(receipt) === null);
 
   rmSync(document);
@@ -47,7 +44,7 @@ try {
   deliver();
   const previous = snapshot(receipt);
   const doubled = JSON.parse(snapshot(document));
-  doubled.hooks.Example.push(doubled.hooks.Example[0]);
+  doubled.hooks.SessionStart.push(doubled.hooks.SessionStart[0]);
   const edited = JSON.stringify(doubled);
   writeFileSync(document,edited);
   const unique = refused(deliver,/ambiguous/);

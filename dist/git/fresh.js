@@ -1,4 +1,4 @@
-import { gitRun, gitOutput, gitError, timedOut, GIT_NET_TIMEOUT_MS } from './process.js';
+import { gitRun, gitOutput, gitError, timedOut, GIT_NET_TIMEOUT_MS, GIT_LOCAL_TIMEOUT_MS } from './process.js';
 const issue = (run, auth, timeoutMs) => timedOut(run) ? { timeoutMs } : { detail: gitError(run, auth, false) };
 export const DEFAULT_BRANCH_FALLBACK = ['master', 'main'];
 export function branchOfOriginRef(ref) {
@@ -19,36 +19,48 @@ function count(run, range) {
     return n !== null && /^\d+$/.test(n) && Number.isSafeInteger(Number(n)) ? Number(n) : null;
 }
 export function readDefaultBranch(repoAbs) { return defaultBranch(repoAbs); }
-export function freshenRepo(repoAbs, { timeoutMs = GIT_NET_TIMEOUT_MS, observeOnly = false, deadline, auth } = {}) {
-    const run = (args, credentials) => {
-        const remaining = deadline === undefined ? timeoutMs : Math.min(timeoutMs, deadline - Date.now());
+export function freshenRepo(repoAbs, { timeoutMs = GIT_NET_TIMEOUT_MS, localTimeoutMs = GIT_LOCAL_TIMEOUT_MS, observeOnly = false, deadline, auth } = {}) {
+    const budget = (limit) => deadline === undefined ? limit : Math.max(0, Math.min(limit, deadline - Date.now()));
+    const run = (args, remaining, credentials) => {
         if (remaining <= 0)
             return { status: null, stdout: '', stderr: '', pid: 0, output: ['', '', ''], signal: null,
                 error: Object.assign(new Error('overall deadline exceeded'), { code: 'ETIMEDOUT' }) };
         return gitRun(['-C', repoAbs, ...args], { auth: credentials, timeoutMs: remaining });
     };
-    const local = (...args) => run(args);
     const res = {
         branch: null, checkout: null, behind: null, ahead: null,
         headBehindDefault: null, checkoutBehind: null, checkoutAhead: null,
         dirty: null, updated: false, fetchOk: false, warnings: [],
     };
+    let localTimedOut = false;
+    const local = (...args) => {
+        const remaining = budget(localTimeoutMs);
+        const result = run(args, remaining);
+        if (timedOut(result) && !localTimedOut) {
+            localTimedOut = true;
+            res.warnings.push({ code: 'local-timeout', command: args[0] === '--no-optional-locks' ? args[1] : args[0], timeoutMs: remaining });
+        }
+        return result;
+    };
     if (local('rev-parse', '--git-dir').status !== 0) {
-        res.warnings.push({ code: 'not-repo', repoAbs });
+        if (!localTimedOut)
+            res.warnings.push({ code: 'not-repo', repoAbs });
         return res;
     }
     if (local('remote', 'get-url', 'origin').status !== 0) {
-        res.warnings.push({ code: 'no-origin' });
+        if (!localTimedOut)
+            res.warnings.push({ code: 'no-origin' });
         return res;
     }
     const credentials = typeof auth === 'function' ? auth() : auth;
+    const fetchBudget = budget(timeoutMs);
     const fetched = run(observeOnly ? ['fetch', '--quiet', '--no-tags', '--no-prune', '--no-write-fetch-head',
         '--recurse-submodules=no', '--refmap=', 'origin', '+refs/heads/*:refs/remotes/origin/*']
-        : ['fetch', '--quiet', 'origin'], credentials);
+        : ['fetch', '--quiet', 'origin'], fetchBudget, credentials);
     const fetchOk = fetched.status === 0;
     res.fetchOk = fetchOk;
     if (!fetchOk) {
-        res.warnings.push({ code: 'fetch', issue: issue(fetched, credentials, timeoutMs) });
+        res.warnings.push({ code: 'fetch', issue: issue(fetched, credentials, fetchBudget) });
     }
     res.branch = defaultBranch(repoAbs, local);
     const current = gitOutput(local('symbolic-ref', '--quiet', '--short', 'HEAD'));
@@ -56,7 +68,8 @@ export function freshenRepo(repoAbs, { timeoutMs = GIT_NET_TIMEOUT_MS, observeOn
     const status = gitOutput(local('--no-optional-locks', 'status', '--porcelain'));
     res.dirty = status === null ? null : status !== '';
     if (!res.branch) {
-        res.warnings.push({ code: 'unknown-default' });
+        if (!localTimedOut)
+            res.warnings.push({ code: 'unknown-default' });
         return res;
     }
     const br = res.branch;
@@ -68,7 +81,8 @@ export function freshenRepo(repoAbs, { timeoutMs = GIT_NET_TIMEOUT_MS, observeOn
         }
     }
     if (local('rev-parse', '--verify', '--quiet', `refs/heads/${br}`).status !== 0) {
-        res.warnings.push({ code: 'missing-local', branch: br, fetchOk });
+        if (!localTimedOut)
+            res.warnings.push({ code: 'missing-local', branch: br, fetchOk });
         return res;
     }
     res.behind = count(local, `${br}..origin/${br}`);
@@ -77,18 +91,19 @@ export function freshenRepo(repoAbs, { timeoutMs = GIT_NET_TIMEOUT_MS, observeOn
         res.warnings.push({ code: 'unknown-divergence', branch: br });
         return res;
     }
-    if (observeOnly || !fetchOk || !res.behind)
+    if (observeOnly || !fetchOk || !res.behind || localTimedOut)
         return res;
     const tree = current !== br || status === '' ? 'clean' : status === null ? 'unknown' : 'dirty';
     if (res.ahead || tree !== 'clean') {
         res.warnings.push({ code: 'blocked', branch: br, behind: res.behind, ahead: res.ahead, tree });
         return res;
     }
+    const updateBudget = budget(current === br ? localTimeoutMs : timeoutMs);
     const upd = current === br
-        ? local('merge', '--ff-only', `origin/${br}`)
-        : run(['fetch', '--quiet', 'origin', `${br}:${br}`], credentials);
+        ? run(['merge', '--ff-only', `origin/${br}`], updateBudget)
+        : run(['fetch', '--quiet', 'origin', `${br}:${br}`], updateBudget, credentials);
     if (upd.status !== 0) {
-        res.warnings.push({ code: 'update', branch: br, behind: res.behind, issue: issue(upd, credentials, timeoutMs) });
+        res.warnings.push({ code: 'update', branch: br, behind: res.behind, issue: issue(upd, credentials, updateBudget) });
         return res;
     }
     res.updated = true;

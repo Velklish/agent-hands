@@ -2,6 +2,13 @@
 
 ## 0.1.2
 
+- Roll back CLI layout changes when ownership publication fails.
+- Separate local Git and fetch timeouts, distinguish GitLab body timeouts from malformed JSON, and document the installed `path` command without network flags.
+- Document the voice collector worker limit and check request provenance, non-ready payloads and worker configuration with synthetic fixtures.
+- Check hook delivery through the workspace API, distinguish the pending-operation mutation from unrelated failures, and verify opt-in native probe pins offline.
+- Check release metadata offline before package installation and document the shipped runtime entry points.
+- Retire unused internal layout helpers and keep the archive link checker in the test suite.
+- Split the private voice profile into default communication and on-request drafting files. Review both files together and refuse a proposal if either changed since review.
 - Allow native Claude Code plugin registration across versions on Linux arm64 and macOS arm64. Verify the executable stays unchanged during registration and validate settings and registry updates as before.
 
 ## 0.1.1

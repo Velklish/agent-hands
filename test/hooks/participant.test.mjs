@@ -7,10 +7,11 @@ import os from 'node:os';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { scratch, put } from '../fixtures.mjs';
-import { applyWorkspaceHooks, applyPreparedWorkspaceHooks, prepareWorkspaceHooks, recoverWorkspaceHooks, inspectWorkspaceHookOperation,
+import { applyWorkspaceHooks, applyPreparedWorkspaceHooks, prepareWorkspaceHooks, recoverWorkspaceHooks, inspectWorkspaceHookOperation, inspectWorkspaceHookOwnership,
   inspectWorkspaceRegistration } from 'agent-hands';
 
 const file = fileURLToPath(import.meta.url);
+const foreign = {hooks:[{type:'command',command:'printf foreign'}]};
 function participant(root,crash) {
   const manifest = path.join(root,'manifest'), alias = path.join(root,'alias'), journal = path.join(root,'peer.json');
   return {id:'fixture-layout',async stage(id) {
@@ -140,6 +141,10 @@ function lateParticipant(root, phase, decisions = []) {
   const manifest = path.join(root,'manifest');
   return {...peer,async beforeCommit() {
     for (const bytes of images(root)) assert.match(bytes.toString(),/updated/);
+    if (fs.existsSync(path.join(root,'foreign-fixture'))) {
+      const settings = JSON.parse(images(root)[0]);
+      assert.deepEqual(settings.hooks.Stop,[foreign]);
+    }
     fs.writeFileSync(manifest,'late');
     if (phase === 'reject') throw new Error('Late fixture failure');
     if (phase === 'kill') process.kill(process.pid,'SIGKILL');
@@ -159,6 +164,8 @@ if (!process.argv[2]) for (const phase of ['reject','kill']) {
     const manifest=path.join(root,'manifest'), alias=path.join(root,'alias'), journal=path.join(root,'peer.json');
     fs.writeFileSync(manifest,'first');
     fs.symlinkSync('first',alias);
+    put(root,'foreign-fixture','');
+    put(root,'.claude/settings.json',JSON.stringify({hooks:{Stop:[foreign]}}));
     applyWorkspaceHooks(lateInput(root,'original'));
     const before=images(root), decisions=[];
     if (phase === 'reject') {
@@ -188,6 +195,7 @@ if (!process.argv[2]) for (const phase of ['reject','kill']) {
     await applyPreparedWorkspaceHooks(prepareWorkspaceHooks(lateInput(root)),lateParticipant(root,'retry',decisions));
     assert.deepEqual(decisions,['rollback','commit']);
     for (const bytes of images(root)) assert.match(bytes.toString(),/updated/);
+    assert.deepEqual(inspectWorkspaceHookOwnership({root,target:'cursor'}),{owners:['fixture'],released:[]});
     assert.equal(fs.readFileSync(manifest,'utf8'),'late');
     assert.equal(fs.readlinkSync(alias),'second');
     assert.equal(fs.existsSync(journal),false);

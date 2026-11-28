@@ -2,6 +2,7 @@ import contextlib
 import io
 import json
 import os
+import re
 import sys
 import tempfile
 import unittest
@@ -26,19 +27,31 @@ class CollectTests(unittest.TestCase):
                 write_output(path, {'text': 'replacement'})
             self.assertEqual(json.loads(path.read_text()), {'text': 'author text'})
 
-    def test_partial_sessions_preserve_payload_and_return_nonzero(self):
-        report = {'source': 'cursor', 'status': 'partial', 'reason': 'missing_bubble', 'messages': [{'text': 'own'}]}
-        with patch('collect.collect_sources', return_value=[report]):
-            corpus, code = collect(selected=['cursor'], languages=['en'])
-        self.assertEqual(code, 3)
-        self.assertEqual(corpus['sources'], [report])
-        self.assertEqual(corpus['period'], {'since': None, 'until': None})
+    def test_non_ready_sessions_preserve_payload_and_return_nonzero(self):
+        for status in ('partial', 'absent', 'unavailable', 'unsupported'):
+            with self.subTest(status=status):
+                report = {'source': 'cursor', 'status': status, 'reason': 'example_gap',
+                          'messages': [{'text': 'own'}] if status == 'partial' else []}
+                with patch('collect.collect_sources', return_value=[report]):
+                    corpus, code = collect(selected=['cursor'], languages=['en'])
+                saved, = corpus['sources']
+                self.assertEqual(code, 3)
+                self.assertEqual(saved['status'], status)
+                self.assertEqual(saved['reason'], 'example_gap')
+                self.assertEqual(saved['messages'], [{'text': 'own', 'language': None, 'genre': None,
+                                                     'purpose': 'agent-interaction'}] if status == 'partial' else [])
+                self.assertEqual(corpus['period'], {'since': None, 'until': None})
 
-    def test_absent_tool_is_a_supported_outcome(self):
-        with patch('collect.collect_sources', return_value=[{'source': 'claude', 'status': 'absent', 'messages': []}]):
-            corpus, code = collect(selected=['claude'], languages=['en'])
-        self.assertEqual(corpus['sources'][0]['status'], 'absent')
-        self.assertEqual(code, 3)
+    def test_standalone_collect_help_options_are_documented(self):
+        stdout = io.StringIO()
+        with contextlib.redirect_stdout(stdout), self.assertRaises(SystemExit) as exit_:
+            main(['--help'])
+        self.assertEqual(exit_.exception.code, 0)
+        reference = Path(__file__).resolve().parents[1] / 'skills/my-voice-calibrate/references/calibration.md'
+        collect_docs = reference.read_text(encoding='utf-8').split('## Collect evidence', 1)[1].split('\n## ', 1)[0]
+        options = set(re.findall(r'--[a-z][a-z-]*', stdout.getvalue()))
+        self.assertIn('--output', options)
+        self.assertEqual(options - set(re.findall(r'--[a-z][a-z-]*', collect_docs)), set())
 
     def test_cli_reports_counts_without_printing_private_text(self):
         with tempfile.TemporaryDirectory() as temporary:

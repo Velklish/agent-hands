@@ -1,5 +1,6 @@
 // Wrap the process launch for this probe only. The package still selects the binary,
-// arguments and native postcondition. No call can leave the fixture's OS sandbox.
+// arguments and native postcondition. Native calls use the fixture's OS sandbox.
+// The timeout control substitutes a local shell loop outside the Darwin sandbox.
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
