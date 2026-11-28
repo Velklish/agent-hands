@@ -17,3 +17,4 @@ An `—` outcome means that `result.md` did not name one. An `—` commit means 
 - <a id="ah-11"></a>`AH-11-verify-production-hook-path` · 2026-11-28 · completed · — · Verify production hook delivery and retire the test-only path
 - <a id="ah-12"></a>`AH-12-sync-package-reference` · 2026-11-28 · completed · — · Keep the package reference and release version in sync
 - <a id="ah-13"></a>`AH-13-trim-internal-layout-test-debt` · 2026-11-28 · completed · — · Trim internal helpers and redundant layout checks without changing the API
+- <a id="ah-14"></a>`AH-14-split-voice-profile` · 2026-11-28 · completed · — · Load author voice rules only for writing requests
