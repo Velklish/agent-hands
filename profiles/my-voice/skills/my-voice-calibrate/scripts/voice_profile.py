@@ -142,15 +142,25 @@ def split_legacy(text, title):
                             r'(?:<(?:\\[^\r\n]|[^<>\\\r\n])*>|(?P<bare>(?:\\[<>]|[^\x00-\x20\x7f<>])+))'
                             rf'(?:[ \t]+{title}|[ \t]*\r?\n[ \t]*{title})?[ \t]*(?:\r?\n|$)', re.M)
 
+    block_boundary = re.compile(r'^ {0,3}(?:#{1,6}(?:[ \t].*)?|=+|-+|(?:\*[ \t]*){3,}'
+                                r'|(?:_[ \t]*){3,}|(?:-[ \t]*){3,})[ \t]*$')
+
     def definitions(visible):
-        for match in definition.finditer(visible):
-            depth = 0
-            for token in re.findall(r'\\[\\()]|[()]', match['bare'] or ''):
-                depth += int(token == '(') - int(token == ')')
-                if depth < 0:
-                    break
-            if depth == 0:
-                yield match
+        offset, consumed, can_start = 0, 0, True
+        for line in visible.splitlines(keepends=True):
+            if offset >= consumed:
+                match = definition.match(visible, offset) if can_start else None
+                can_start = not line.strip() or bool(block_boundary.match(line.rstrip('\r\n')))
+                if match:
+                    depth = 0
+                    for token in re.findall(r'\\[\\()]|[()]', match['bare'] or ''):
+                        depth += int(token == '(') - int(token == ')')
+                        if depth < 0:
+                            break
+                    if depth == 0:
+                        yield match
+                        consumed, can_start = match.end(), True
+            offset += len(line)
 
     def label(value):
         return ' '.join(value.casefold().split())
