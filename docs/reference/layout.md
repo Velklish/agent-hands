@@ -103,6 +103,9 @@ reversible change and make it visible before returning. The sink owns commit and
 Pass secure output paths in the second argument's `paths` set. `artifactLayout` groups prepared
 files into immutable snapshots in a caller-owned store. Its `prepare(group, writer.staged)`
 publishes the snapshot and returns its path, leaving the workspace alias alone until `apply`.
+Files and nested directories become read-only before publication. The temporary root remains
+owner-writable for directory rename on macOS; the published root becomes read-only before
+`prepare` returns or `apply` binds it. Executable files keep their executable bits.
 
 The package root also exposes the source collectors `collectSkills`, `collectSharedDirs`,
 `collectSubagents` and `collectServers`, along with their source parsers and value helpers.

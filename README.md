@@ -2,6 +2,9 @@
 
 Use one CLI or JavaScript import to find repositories and deliver selected rules, skills, agents and tool servers to Claude Code, Codex, Cursor or OpenCode. Change `target` to switch harnesses. Planning and repository lookup are read-only.
 
+Artifacts in a shared store are read-only when published. Their temporary root stays writable
+until rename so publication also works on macOS. See the [layout API](docs/reference/layout.md).
+
 ## Install
 
 Requires Node.js 26 or newer and Git. Install from the exact `v0.2.0` release tag:

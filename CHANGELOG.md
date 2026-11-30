@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Publish immutable artifacts on macOS without denying the temporary directory rename; seal the published root before returning it.
+
 ## 0.2.0
 
 - Roll back CLI layout changes when ownership publication fails.

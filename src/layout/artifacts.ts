@@ -72,8 +72,10 @@ function publish(entries: LayoutEntry[], group: string, store: Store): string {
       if (entry.mode && process.platform !== 'win32') chmodSync(file, lstatSync(file).mode | entry.mode);
     }
     sealSnapshot(temporary);
+    chmodSync(temporary, 0o755);
     try { renameSync(temporary, dir); }
     catch (error) { if (!existsSync(dir)) throw error; return publish(entries, group, store); }
+    chmodSync(dir, 0o555);
     return dir;
   } finally { removeTemporarySnapshot(temporary); }
 }

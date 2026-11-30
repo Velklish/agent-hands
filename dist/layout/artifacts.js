@@ -75,6 +75,7 @@ function publish(entries, group, store) {
                 chmodSync(file, lstatSync(file).mode | entry.mode);
         }
         sealSnapshot(temporary);
+        chmodSync(temporary, 0o755);
         try {
             renameSync(temporary, dir);
         }
@@ -83,6 +84,7 @@ function publish(entries, group, store) {
                 throw error;
             return publish(entries, group, store);
         }
+        chmodSync(dir, 0o555);
         return dir;
     }
     finally {
