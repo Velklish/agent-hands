@@ -12,6 +12,9 @@
 - Make Git helpers and adapter renderers module-local while keeping the package root API stable.
 - Stage empty layout directories on POSIX before publishing ownership and restore their original permissions on rollback.
 - Run SHA clones with the destination's native Git configuration and permissions. Roll back failed clones under exclusive caller access, preserving pre-existing empty destinations and restoring their timestamps to the available precision.
+- Require the visible author-loading instruction in split voice profiles and preserve literal trailing hashes in migration heading titles.
+- Bundle the Markdown parser with the voice calibration skill for offline profile editing without a separate Python package installation.
+- Parse leading voice profile metadata with the installed YAML dependency, preserving lists and original line endings during migration. Profile editing uses Node.js 26 or newer. Evidence collection still runs with Python alone.
 
 ## 0.2.0
 

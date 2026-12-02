@@ -9,7 +9,7 @@ This reference describes the running version by subsystem. Start with the [packa
 | [Workspace resources](layout.md) | Prepared input, native layouts and ownership |
 | [Workspace hooks](hooks.md) | Controlled callback registration, batches and transaction recovery |
 | [Runtime entry points](#runtime-entry-points) | Explicit Node selection and process behavior |
-| [Personal voice profile](../../profiles/my-voice/README.md) | Standalone calibration, everyday communication and on-request author voice |
+| [Personal voice profile](../../profiles/my-voice/README.md) | Standalone calibration, everyday communication, on-request author voice and [migration](../../profiles/my-voice/skills/my-voice-calibrate/references/calibration.md#review-and-save-a-profile) |
 
 ## Foundation
 
@@ -17,7 +17,7 @@ The package ships the `agent-hands` CLI and the root JavaScript API with TypeScr
 installs the development tools. `npm run typecheck` checks the TypeScript source;
 `npm test` compiles it and runs the offline suite. `npx --no-install backslop lint`
 checks the documentation and tracker; `npx --no-install backslop status` shows planned work.
-The standalone voice profile uses the Python standard library.
+Voice calibration uses Python 3.10 or newer. The evidence collector uses the Python standard library. The profile editor ships its Markdown parser and uses Node.js 26 or newer to load `yaml` from the installed `agent-hands` package. See [editor setup](../../profiles/my-voice/skills/my-voice-calibrate/references/calibration.md#profile-editor-setup) for copied skill directories and offline use.
 
 Run `node --test test/assets.test.mjs` to check the packaged Markdown in an
 extracted archive. Local links and reference definitions must point to a shipped

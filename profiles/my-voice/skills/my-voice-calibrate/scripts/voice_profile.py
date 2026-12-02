@@ -5,22 +5,25 @@ import argparse
 from contextlib import ExitStack, contextmanager
 from difflib import unified_diff
 from hashlib import sha256
+from itertools import accumulate
 import json
 import os
 from pathlib import Path
-import re
 import stat
+import sys
 from tempfile import NamedTemporaryFile
 from unicodedata import normalize
 
+# Python's isolated mode leaves the script directory off sys.path.
+if sys.flags.isolated:
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
 from collect import write_output
+from profile_markdown import (AUTHOR_NAME, AUTHOR_RULE, MARKDOWN, has_author_instruction,
+                              heading_title, source_lines, visible_block_indexes)
 
 
 TEMPLATE = Path(__file__).resolve().parent.parent / 'assets' / 'my-voice-template.md'
 AUTHOR_TEMPLATE = TEMPLATE.with_name('author-voice-template.md')
-AUTHOR_NAME = 'AUTHOR-VOICE.md'
-AUTHOR_LINK = f'`{AUTHOR_NAME}`'
-AUTHOR_RULE = f"For drafts or revisions in the user's voice only, load {AUTHOR_LINK} beside this file. Do not load it for ordinary replies."
 LEGACY_HEADING = "Writing in the user's voice (only on request)"
 SECTIONS = ('communication', 'author')
 
@@ -73,32 +76,12 @@ def paths_for(path):
     return path, author
 
 
-def visible_markdown(text):
-    # Mask fenced code and comments without shifting offsets into the source.
-    visible, fence, comment = [], None, False
-    for line in text.splitlines(keepends=True):
-        marker = re.match(r'^ {0,3}(`{3,}|~{3,})(.*)$', line.rstrip('\r\n'))
-        hidden = marker is not None or fence is not None
-        if comment or (fence is None and re.match(r'^ {0,3}<!--', line)):
-            hidden = True
-            comment = '-->' not in line
-        elif marker:
-            marks, rest = marker.groups()
-            if fence is None:
-                fence = marks
-            elif marks.startswith(fence) and not rest.strip():
-                fence = None
-        visible.append(re.sub(r'[^\r\n]', ' ', line) if hidden else line)
-    return ''.join(visible)
-
-
 def split_legacy(text, title):
-    headings, offset = [], 0
-    for line in visible_markdown(text).splitlines(keepends=True):
-        heading = re.match(r'^ {0,3}(#{1,6})[ \t]+(.+?)\s*#*\s*$', line.rstrip('\r\n'))
-        if heading:
-            headings.append((offset, len(heading[1]), heading[2]))
-        offset += len(line)
+    lines = source_lines(text)
+    offsets = list(accumulate(map(len, lines), initial=0))
+    tokens = MARKDOWN.parse(text)
+    headings = [(offsets[tokens[i].map[0]], len(tokens[i].markup), heading_title(tokens[i + 1]))
+                for i in visible_block_indexes(tokens, 'heading_open', 0) if tokens[i].markup.startswith('#')]
     matches = [i for i, (_, _, name) in enumerate(headings) if name == title]
     if len(matches) != 1:
         raise ValueError('Cannot identify one legacy author section; select its exact title with --legacy-heading')
@@ -106,6 +89,8 @@ def split_legacy(text, title):
     start, depth, _ = headings[index]
     end = next((offset for offset, level, _ in headings[index + 1:] if level <= depth), len(text))
     newline = '\r\n' if '\r\n' in text else '\n'
+    if '\n' not in text and '\r' in text:
+        newline = '\r'
     author_intro = AUTHOR_TEMPLATE.read_text(encoding='utf-8').split('## ', 1)[0].replace('\n', newline)
     suffix = text[end:]
     evidence = next((i for i, (_, _, name) in enumerate(headings) if name == 'Language and evidence'
@@ -115,17 +100,26 @@ def split_legacy(text, title):
         evidence_start, level, _ = headings[evidence]
         evidence_end = next((offset for offset, depth, _ in headings[evidence + 1:] if depth <= level), len(text))
         shared = text[evidence_start:evidence_end]
-        visible = visible_markdown(shared)
+        shared_lines = source_lines(shared)
+        shared_offsets = list(accumulate(map(len, shared_lines), initial=0))
+        shared_tokens = MARKDOWN.parse(shared)
+        fields = (shared_tokens[i].map for i in visible_block_indexes(shared_tokens, 'list_item_open', 1))
         moved = []
-        genre = re.search(r'^- Genre-specific evidence and limits:[^\r\n]*'
-                          r'(?:\r?\n[ \t]+[^ \t\r\n][^\r\n]*)*(?:\r?\n|$)', visible, re.M)
-        if genre:
-            moved.append((genre.start(), genre.end(), ''))
-        default_warning = '- Do not extrapolate a style to a language or genre that lacks evidence. Follow the current request and ordinary audience conventions there.'
-        warning = re.search(r'^' + re.escape(default_warning) + r'(\r?\n|$)', visible, re.M)
-        if warning:
-            moved.append((warning.start(), warning.end(),
-                          '- Do not extrapolate preferences to a language that lacks evidence.' + warning[1]))
+        genre = '- Genre-specific evidence and limits:'
+        warning = '- Do not extrapolate a style to a language or genre that lacks evidence. Follow the current request and ordinary audience conventions there.'
+        genre_found = warning_found = False
+        for first, last in fields:
+            field_start = shared_offsets[first]
+            if not genre_found and shared_lines[first].startswith(genre):
+                while not shared_lines[last - 1].strip(' \t\r\n'):
+                    last -= 1
+                moved.append((field_start, shared_offsets[last], ''))
+                genre_found = True
+            if not warning_found and shared_lines[first].rstrip('\r\n') == warning:
+                field_end = shared_offsets[first + 1]
+                replacement = '- Do not extrapolate preferences to a language that lacks evidence.'
+                moved.append((field_start, field_end, replacement + shared[field_start + len(warning):field_end]))
+                warning_found = True
         if moved:
             moved.sort()
             author += newline + '## Language and evidence' + newline * 2
@@ -134,51 +128,29 @@ def split_legacy(text, title):
                 shared = shared[:field_start] + replacement + shared[field_end:]
         suffix = text[end:evidence_start] + shared + text[evidence_end:]
     default = text[:start] + AUTHOR_RULE + newline * 2 + suffix
+    return copy_references(default, author, newline)
+
+
+def copy_references(default, author, newline):
     # Both files retain the same directory. Copy only reference definitions used across the split.
-    title_break = r'\r?\n(?![ \t]*(?:\r?\n|$))'
-    title = (rf'(?:"(?:\\[^\r\n]|[^"\\\r\n]|{title_break})*"'
-             rf"|'(?:\\[^\r\n]|[^'\\\r\n]|{title_break})*'"
-             rf'|\((?:\\[^\r\n]|[^()\\\r\n]|{title_break})*\))')
-    next_line = (r'\r?\n(?! {0,3}(?:\[[^\]\r\n]+\]:|(?:#{1,6}|[-+*>]|\d{1,9}[.)])(?=[ \t\r\n]|$)'
-                 r'|(?:-{3,}|_{3,}|\*{3,})[ \t]*(?:\r?\n|$)))[ \t]*')
-    definition = re.compile(r'^ {0,3}\[([^\]\r\n]+)\]:[ \t]*' + rf'(?:{next_line})?'
-                            r'(?:<(?:\\[^\r\n]|[^<>\\\r\n])*>|(?P<bare>(?:\\[<>]|[^\x00-\x20\x7f<>])+))'
-                            rf'(?:[ \t]+{title}|[ \t]*\r?\n[ \t]*{title})?[ \t]*(?:\r?\n|$)', re.M)
+    def references(text):
+        env = {}
+        MARKDOWN.parse(text, env)
+        return env.get('references', {})
 
-    block_boundary = re.compile(r'^ {0,3}(?:#{1,6}(?:[ \t].*)?|=+|-+|(?:\*[ \t]*){3,}'
-                                r'|(?:_[ \t]*){3,}|(?:-[ \t]*){3,})[ \t]*$')
+    def with_references(body, own, other, available):
+        tokens = MARKDOWN.parse(body, {'references': available | own})
+        uses = {child.meta['label'] for token in tokens if token.type == 'inline'
+                for child in token.children if 'label' in child.meta}
+        needed = uses - own.keys()
+        other_lines = source_lines(other)
+        copied = [''.join(other_lines[row['map'][0]:row['map'][1]])
+                  for name, row in available.items() if name in needed]
+        return body + (newline * 2 + ''.join(copied) if copied else '')
 
-    def definitions(visible):
-        offset, consumed, can_start = 0, 0, True
-        for line in visible.splitlines(keepends=True):
-            if offset >= consumed:
-                match = definition.match(visible, offset) if can_start else None
-                can_start = not line.strip() or bool(block_boundary.match(line.rstrip('\r\n')))
-                if match:
-                    depth = 0
-                    for token in re.findall(r'\\[\\()]|[()]', match['bare'] or ''):
-                        depth += int(token == '(') - int(token == ')')
-                        if depth < 0:
-                            break
-                    if depth == 0:
-                        yield match
-                        consumed, can_start = match.end(), True
-            offset += len(line)
-
-    def label(value):
-        return ' '.join(value.casefold().split())
-    def with_references(body, other):
-        visible = visible_markdown(body)
-        own = {label(match[1]) for match in definitions(visible)}
-        uses = {label(value) for value in re.findall(r'\[([^\]\r\n]+)\](?![(:])', visible)}
-        needed = []
-        for match in definitions(visible_markdown(other)):
-            name = label(match[1])
-            if name in uses - own:
-                needed.append(other[match.start():match.end()])
-                own.add(name)
-        return body + (newline * 2 + ''.join(needed) if needed else '')
-    return with_references(default, author), with_references(author, default)
+    default_refs, author_refs = references(default), references(author)
+    return (with_references(default, default_refs, author, author_refs),
+            with_references(author, author_refs, default, default_refs))
 
 
 def draft_bases(existing, legacy_heading):
@@ -187,12 +159,12 @@ def draft_bases(existing, legacy_heading):
         return [template.read_bytes().decode('utf-8') for template in (TEMPLATE, AUTHOR_TEMPLATE)]
     if default is not None and author is not None and legacy_heading is None:
         current = default.decode('utf-8')
-        if AUTHOR_LINK not in current:
+        if not has_author_instruction(current):
             raise ValueError('Both profile files exist without a default pointer; verify them before preparing a new proposal')
         return current, author.decode('utf-8')
     if default is not None and author is None:
         current = default.decode('utf-8')
-        if AUTHOR_LINK not in current:
+        if not has_author_instruction(current):
             return split_legacy(current, legacy_heading or LEGACY_HEADING)
     raise ValueError('Incomplete or conflicting profile pair; verify both paths before preparing a proposal')
 
@@ -214,7 +186,7 @@ def review(path, edits, output, legacy_heading=None):
     bases = draft_bases(existing, legacy_heading)
     results = [edit_profile(base, edits[section]) if edits.get(section) else base
                for section, base in zip(SECTIONS, bases)]
-    if AUTHOR_LINK not in results[0]:
+    if not has_author_instruction(results[0]):
         raise ValueError('Keep the author-voice pointer in the default profile')
     files = []
     for target, before, result in zip(targets, existing, results):
@@ -274,7 +246,7 @@ def apply(path, proposal_path, approved):
             if row.get('diff') != profile_diff(target, base, row['result']):
                 raise ValueError(f'{target.name} does not match its reviewed diff')
         after = [row['result'].encode() for row in rows]
-        if AUTHOR_LINK.encode() not in after[0] or any(not value.strip() for value in after):
+        if not has_author_instruction(rows[0]['result']) or any(not value.strip() for value in after):
             raise ValueError('The proposal does not contain a complete profile pair')
         pending = [stack.enter_context(staged(target, result)) if base != result else None
                    for target, base, result in zip(targets, before, after)]

@@ -54,6 +54,9 @@
     "profiles/my-voice/README.md",
     "profiles/my-voice/skills/**/*.md",
     "profiles/my-voice/skills/**/*.py",
+    "profiles/my-voice/skills/my-voice-calibrate/scripts/profile-metadata.mjs",
+    "profiles/my-voice/skills/my-voice-calibrate/scripts/vendor/*.whl",
+    "profiles/my-voice/skills/my-voice-calibrate/scripts/vendor/*-LICENSE*.txt",
     "docs/reference/*.md",
     "examples/hooks.mjs"
   ],

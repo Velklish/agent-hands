@@ -67,7 +67,7 @@ The JavaScript API reports a Git process launch failure with a `git-launch` diag
 
 For a pinned checkout, use `gitCloneSha` from `agent-hands` with exclusive access to the destination until the call returns. A failed clone leaves a pre-existing empty destination in place.
 
-The standalone [voice profile tool](profiles/my-voice/README.md) requires Python 3.10 or newer. `bundledAssets.voiceCalibration` locates its skill, template, references and scripts. Supplied samples do not require local history access.
+The standalone [voice calibration tool](profiles/my-voice/README.md) requires Python 3.10 or newer. The profile editor also uses Node.js 26 or newer and the YAML parser from an installed `agent-hands` package. `bundledAssets.voiceCalibration` locates the complete skill directory, including its templates, references, scripts and bundled Markdown parser. You can collect supplied samples with Python alone, without local history access.
 
 ## Run a selected Node entrypoint
 

@@ -6,6 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { packageVersion } from './package-version.mjs';
+import { inspectPackedVoice } from '../test/voice-package-fixture.mjs';
 
 const source = process.cwd();
 const version = packageVersion(source);
@@ -129,7 +130,9 @@ const rename=fs.renameSync;fs.renameSync=(from,to)=>{rename(from,to);if(to===pat
   write(path.join(batch.root,'.codex/hooks.json'),'invalid-private-setting');
   assert.throws(()=>hook('apply','single.json'),error=>error.status===1 && !error.stdout &&
     !/invalid-private-setting|example-private-value|hooks-workspace/.test(error.stderr));
-  run('python3',['-B',path.join(pkg,'profiles/my-voice/skills/my-voice-calibrate/scripts/collect.py'),'--help'],project);
+  const outsideVoice = path.join(temp, label + '-voice');
+  fs.mkdirSync(outsideVoice);
+  inspectPackedVoice(project, outsideVoice);
   write(path.join(project,'consumer.mts'),`import {planLayout,applyLayout,createNavigation,createOutputWriter,artifactLayout,collectSubagents,prepareWorkspaceHooks,planWorkspaceHooks,inspectWorkspaceRegistration,migrateWorkspaceHookState,recoverWorkspaceHooks,type OutputMutations,type LayoutInput,type LayoutResult,type RepositoryResolution,type WorkspaceHookBatch,type WorkspaceHookResult,type WorkspaceHookReconciliation} from 'agent-hands';
 const input: LayoutInput = {root:'/work',target:'cursor',rules:[],servers:[],subagents:[],skills:[]};
 for(const target of ['cursor','codex'] as const){const result:Promise<LayoutResult>=applyLayout(planLayout({...input,target}));void result;}
