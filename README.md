@@ -55,6 +55,8 @@ If an apply is interrupted, run `npx --no-install agent-hands hooks-recover --co
 
 With `{"root":"/absolute/workspace"}` in `repos.json`, run `npx --no-install agent-hands path --config repos.json example`. The matching checkout must exist in `repos/` or `external/`. `zone` inspects local checkouts. `clone` and `fresh` explicitly contact remotes. For URL routing add `"hosts":{"github.com":"external"}`; no host is enabled by default. For JavaScript use `createNavigation` from `agent-hands`. See [repository navigation](docs/reference/repository-navigation.md).
 
+For GitLab API requests, import `gitLabClient` from `agent-hands`. Interrupted response bodies report `network` errors. Complete bodies that fail JSON parsing report `json` errors.
+
 The standalone [voice profile tool](profiles/my-voice/README.md) requires Python 3.10 or newer. `bundledAssets.voiceCalibration` locates its skill, template, references and scripts. Supplied samples do not require local history access.
 
 ## Development

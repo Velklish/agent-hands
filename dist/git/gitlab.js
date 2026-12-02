@@ -51,17 +51,28 @@ export function gitLabClient(host, { token, timeoutMs = API_TIMEOUT_MS, request 
                 return null;
             throw new GitLabError(`GitLab API ${response.status} from ${diagnosticHost}`, { code: 'http', status: response.status });
         }
+        let body;
         try {
-            const json = await response.json();
-            return { json, headers: response.headers };
+            body = await response.text();
         }
         catch (error) {
             if (soft)
                 return null;
             if (isTimeout(error))
                 throw timeoutError();
+            const detail = 'Response body read failed';
+            throw new GitLabError(`Could not reach ${diagnosticHost}: ${detail}`, { code: 'network', timeout: false, detail });
+        }
+        let json;
+        try {
+            json = JSON.parse(body);
+        }
+        catch {
+            if (soft)
+                return null;
             throw new GitLabError(`Invalid JSON from GitLab at ${diagnosticHost}`, { code: 'json' });
         }
+        return { json, headers: response.headers };
     }
     async function apiPaged(pathname, { soft = false } = {}) {
         const all = [];

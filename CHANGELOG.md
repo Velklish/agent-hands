@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Report interrupted GitLab response body reads as network failures.
+
 ## 0.2.0
 
 - Roll back CLI layout changes when ownership publication fails.

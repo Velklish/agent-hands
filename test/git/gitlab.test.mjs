@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { gitLabClient, GitLabError } from '../../dist/git/gitlab.js';
+import { gitLabClient, GitLabError } from 'agent-hands';
 
 test('GitLab request uses the explicit authority, a timeout and only a supplied header token', async () => {
   const calls = [];
@@ -125,6 +125,29 @@ test('GitLab discards partial results when a later page fails', async () => {
   await assert.rejects(client.apiPaged('groups/team/projects'), { problem: { code: 'http', status: 403 } });
   assert.deepEqual(pages, ['1', '2', '1', '2']);
   assert.deepEqual(await gitLabClient('git.one.test', { request: async () => Response.json([]) }).apiPaged('projects'), []);
+});
+
+test('GitLab reports interrupted body reads as safe network failures and discards earlier pages', async () => {
+  const pages = [];
+  const client = gitLabClient('git.one.test', { token: 'synthetic-token', request: async (input) => {
+    const page = new URL(input).searchParams.get('page');
+    pages.push(page);
+    if (page === '1') return Response.json([{ id: 1 }], { headers: { 'x-next-page': '2' } });
+    return new Response(new ReadableStream({
+      start(controller) { controller.enqueue(new TextEncoder().encode('["synthetic-body-value"')); },
+      pull(controller) {
+        controller.error(new SyntaxError('synthetic-stream-error', { cause: { code: 'synthetic-cause-code' } }));
+      },
+    }));
+  } });
+  const endpoint = 'projects?filter=synthetic-query';
+  await assert.rejects(client.api(endpoint), {
+    message: 'Could not reach git.one.test: Response body read failed',
+    problem: { code: 'network', timeout: false, detail: 'Response body read failed' },
+  });
+  assert.equal(await client.api(endpoint, { soft: true }), null);
+  assert.equal(await client.apiPaged(endpoint, { soft: true }), null);
+  assert.deepEqual(pages, [null, null, '1', '2']);
 });
 
 test('a timeout while consuming the response body is not malformed JSON or a partial page list', async () => {
