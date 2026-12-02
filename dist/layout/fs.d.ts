@@ -1,9 +1,10 @@
 export declare const sha256: (bytes: string | Uint8Array) => string;
 export declare const toPosix: (file: string) => string;
 export declare const isInnerRelPath: (file: unknown) => file is string;
-export declare function writeAtomic(file: string, bytes: string | NodeJS.ArrayBufferView, { mode, stagingDir }?: {
+export declare function writeAtomic(file: string, bytes: string | NodeJS.ArrayBufferView, { mode, stagingDir, retainRead }?: {
     mode?: number | null;
     stagingDir?: string;
+    retainRead?: (fd: number) => void;
 }): void;
 export declare function directoryLink(target: string, destination: string): void;
 export declare function removeEntry(file: string): void;

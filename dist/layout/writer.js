@@ -1,12 +1,55 @@
-import { existsSync, readFileSync, writeFileSync, mkdirSync, rmSync, rmdirSync, readdirSync, statSync, lstatSync, chmodSync, } from 'node:fs';
+import { existsSync, readFileSync, writeFileSync, mkdirSync, rmSync, rmdirSync, readdirSync, statSync, lstatSync, chmodSync, closeSync, fstatSync, mkdtempSync, readSync, renameSync, } from 'node:fs';
 import path from 'node:path';
 import { sha256, toPosix, writeAtomic, isInnerRelPath } from './fs.js';
+const entryId = ({ dev, ino }) => `${dev}:${ino}`;
+function sameDirectory(current, before) {
+    return !!current && current.isDirectory() && current.dev === before.dev && current.ino === before.ino;
+}
+function cleanParentStage(prune, published) {
+    const stage = prune?.stage;
+    if (!prune || !stage)
+        return;
+    try {
+        if (!sameDirectory(lstatSync(stage.path, { bigint: true }), stage))
+            return;
+        if (published)
+            for (const { backup, entry } of prune.moves) {
+                try {
+                    if (sameDirectory(lstatSync(backup, { bigint: true }), entry))
+                        rmdirSync(backup);
+                }
+                catch {
+                    // Keep a staged directory if it is no longer empty.
+                }
+            }
+        rmdirSync(stage.path);
+    }
+    catch {
+        // Keep an incomplete rollback's staging available for recovery.
+    }
+}
 function matchesImage(file, image) {
-    const stat = lstatSync(file, { throwIfNoEntry: false });
+    const stat = lstatSync(file, { bigint: true, throwIfNoEntry: false });
     if (!image)
         return !stat;
-    return stat?.isFile() && stat.nlink === 1 && (image.mode === null || (stat.mode & 0o7777) === image.mode)
-        && readFileSync(file).equals(image.bytes);
+    if (!stat?.isFile() || stat.nlink !== 1n || (image.mode !== null && (stat.mode & 4095n) !== BigInt(image.mode)))
+        return false;
+    if (image.id !== undefined && entryId(stat) !== image.id)
+        return false;
+    const fd = 'kind' in image ? image.fd : undefined;
+    if (fd === undefined)
+        return readFileSync(file).equals(image.bytes);
+    const opened = fstatSync(fd, { bigint: true });
+    if (opened.dev !== stat.dev || opened.ino !== stat.ino || opened.size !== BigInt(image.bytes.length))
+        return false;
+    const content = Buffer.alloc(image.bytes.length);
+    for (let offset = 0; offset < content.length;) {
+        const read = readSync(fd, content, offset, content.length - offset, offset);
+        if (!read)
+            return false;
+        offset += read;
+    }
+    return content.equals(image.bytes);
 }
 const messages = {
     edited: (rel) => `${rel}: edited output is no longer safe to replace or remove`,
@@ -38,8 +81,10 @@ export class Writer {
     replacedFiles = new Set();
     replacedDirs = new Set();
     released = new Set();
-    createdDirs = new Map();
+    createdDirs = new Set();
+    #pendingParents;
     #ownershipWrites;
+    #ownershipReadFds = new Set();
     stagedParents = new Map();
     constructor(root, ownership, { adopt = false, protectEdits = true, artifacts, text = messages, preserveExecuteBits = false, reject = (message) => { throw new Error(message); }, atomicWrite = writeAtomic, } = {}) {
         this.root = root;
@@ -119,85 +164,311 @@ export class Writer {
         this.#ownershipWrites?.set(file, null);
     }
     async transaction(extraPaths, apply, { commitBindings, atomic, checkRollbackPath } = {}) {
+        const root = path.resolve(this.root);
+        const prunePathCheck = process.platform !== 'win32' ? checkRollbackPath : undefined;
+        const parentOptions = { bigint: true, throwIfNoEntry: false };
+        const initialRootEntry = prunePathCheck ? lstatSync(root, parentOptions) : undefined;
+        const readParent = (dir) => {
+            const entry = lstatSync(dir, parentOptions);
+            if (dir !== root || !entry)
+                return entry;
+            // The public writer accepts a symlink root. Check the link before looking up its target.
+            if (initialRootEntry && (entry.isSymbolicLink() !== initialRootEntry.isSymbolicLink()
+                || entryId(entry) !== entryId(initialRootEntry)))
+                return undefined;
+            return entry.isSymbolicLink() ? statSync(dir, parentOptions) : entry;
+        };
+        function* parentsOf(abs) {
+            for (let dir = path.dirname(abs); dir === root || isInnerRelPath(path.relative(root, dir)); dir = path.dirname(dir)) {
+                yield dir;
+                if (dir === root)
+                    break;
+            }
+        }
         const dirs = [...this.replacedDirs].map(rel => {
             const abs = path.join(this.root, rel);
-            return { abs, mode: process.platform === 'win32' ? null : lstatSync(abs).mode & 0o7777 };
-        });
+            const stat = process.platform !== 'win32' || checkRollbackPath
+                ? lstatSync(abs, { bigint: true }) : undefined;
+            const mode = process.platform !== 'win32' && stat ? Number(stat.mode & 4095n) : null;
+            return { rel: toPosix(path.relative(root, abs)), abs, mode, id: stat?.isDirectory() ? entryId(stat) : undefined };
+        }).sort((a, b) => a.abs.split(path.sep).length - b.abs.split(path.sep).length);
         const paths = new Set([...this.staged.map((s) => s.rel), ...Object.keys(this.old.files).filter(rel => !this.released.has(rel)), ...extraPaths]);
         const saved = [...paths].filter((rel) => !this.#group(rel) && isInnerRelPath(rel)).map((rel) => {
             const abs = path.join(this.root, rel);
-            const stat = existsSync(abs) ? lstatSync(abs) : undefined;
-            const mode = process.platform !== 'win32' && stat?.isFile() ? stat.mode & 0o7777 : null;
-            return { rel, abs, bytes: stat && !this.replacedDirs.has(rel) ? readFileSync(abs) : null, mode };
+            const stat = existsSync(abs) ? lstatSync(abs, { bigint: true }) : undefined;
+            const mode = process.platform !== 'win32' && stat?.isFile() ? Number(stat.mode & 4095n) : null;
+            const id = prunePathCheck && stat?.isFile() ? entryId(stat) : undefined;
+            return { rel, abs, bytes: stat && !this.replacedDirs.has(rel) ? readFileSync(abs) : null, mode, id };
         });
+        const initialParents = new Map();
+        if (checkRollbackPath)
+            for (const { abs } of [...dirs, ...saved]) {
+                for (const dir of parentsOf(abs)) {
+                    if (initialParents.has(dir))
+                        break;
+                    try {
+                        const current = readParent(dir);
+                        initialParents.set(dir, current?.isDirectory() ? entryId(current) : undefined);
+                    }
+                    catch {
+                        // A planned output can replace a file with a directory tree.
+                        initialParents.set(dir, undefined);
+                    }
+                }
+            }
         this.commitBindings = commitBindings;
         this.deferred = true;
         const writes = checkRollbackPath ? (this.#ownershipWrites = new Map()) : undefined;
+        if (writes) {
+            // Include lookup spellings that may resolve to a directory created by this transaction.
+            for (const dir of initialParents.keys())
+                writes.set(dir, undefined);
+            for (const { abs } of dirs)
+                writes.set(abs, undefined);
+        }
+        this.#pendingParents = prunePathCheck
+            ? { dirs: new Map(), moves: [], base: atomic?.stagingDir ?? this.root, checkPath: prunePathCheck }
+            : undefined;
+        const pendingParents = this.#pendingParents;
+        let applied = false;
         let result;
         try {
             result = await apply();
+            applied = true;
         }
         catch (error) {
             this.sources?.rollback();
             this.layout?.rollback();
-            const conflicts = [];
-            const mayRestore = ({ rel, abs, bytes, mode }) => {
-                if (!writes)
-                    return true;
-                if (!writes.has(abs))
+            const conflicts = new Set();
+            const conflictingOutputs = new Set();
+            const blockedParents = new Set(pendingParents?.moves
+                .filter(move => !move.verified).map(move => entryId(move.original)));
+            const replacedDirIds = new Map(dirs.map(({ abs, id }) => [abs, id]));
+            const replacedById = new Map(dirs.filter(dir => dir.id !== undefined).map(({ abs, id }) => [id, abs]));
+            const restoredParentIds = new Map();
+            const recordConflict = (rel, abs) => {
+                conflicts.add(rel);
+                const expected = writes?.get(abs);
+                for (const file of expected?.kind === 'directory' ? expected.paths : [abs]) {
+                    conflictingOutputs.add(file);
+                    const id = replacedDirIds.get(file);
+                    if (id !== undefined)
+                        blockedParents.add(id);
+                }
+            };
+            const matchesParent = (dir, original, expected = original) => {
+                if (blockedParents.has(original))
                     return false;
                 try {
+                    const current = readParent(dir);
+                    if (current?.isDirectory() && entryId(current) === expected)
+                        return true;
+                }
+                catch {
+                    // An inaccessible parent is unsafe to restore through.
+                }
+                blockedParents.add(original);
+                return false;
+            };
+            const unchangedParents = (abs) => {
+                if (!pendingParents && !conflictingOutputs.size)
+                    return true;
+                let unchanged = true;
+                for (const dir of parentsOf(abs)) {
+                    const before = pendingParents?.dirs.get(dir);
+                    const prunedId = before && entryId(before);
+                    if (prunedId !== undefined && !matchesParent(dir, prunedId))
+                        unchanged = false;
+                    const original = initialParents.get(dir);
+                    if (conflictingOutputs.has(dir) || (original !== undefined && blockedParents.has(original))) {
+                        unchanged = false;
+                        continue;
+                    }
+                    if (!prunePathCheck || original === undefined)
+                        continue;
+                    // Explicit replacements can pass through absence, a new tree, and restoration.
+                    let expected = restoredParentIds.get(original);
+                    if (expected === undefined) {
+                        const replacement = replacedById.get(original);
+                        const written = replacement === undefined ? undefined : writes?.get(replacement);
+                        if (written === undefined)
+                            expected = original;
+                        else if (written?.kind === 'directory')
+                            expected = entryId(written.stat);
+                    }
+                    if (expected === undefined)
+                        unchanged = false;
+                    else if (expected !== prunedId && !matchesParent(dir, original, expected)) {
+                        recordConflict(toPosix(path.relative(root, dir)) || '.', dir);
+                        unchanged = false;
+                    }
+                }
+                return unchanged;
+            };
+            if (pendingParents) {
+                // A staged parent is expected to be missing until its entry is returned.
+                const staged = new Set(pendingParents.moves.map(({ original }) => entryId(original)));
+                for (const [dir, before] of pendingParents.dirs) {
+                    const id = entryId(before);
+                    if (!staged.has(id))
+                        matchesParent(dir, id);
+                }
+            }
+            const createdDirs = [...this.createdDirs].sort((a, b) => b.length - a.length);
+            const checkCreatedDirectory = (dir, expected) => {
+                const rel = toPosix(path.relative(root, dir));
+                try {
                     checkRollbackPath?.(rel);
-                    if (matchesImage(abs, bytes === null ? null : { bytes, mode }))
+                    const current = lstatSync(dir, { bigint: true, throwIfNoEntry: false });
+                    if (sameDirectory(current, expected.stat) && current.mode === expected.stat.mode)
+                        return true;
+                }
+                catch {
+                    // An inaccessible directory cannot be verified.
+                }
+                recordConflict(rel, dir);
+                return false;
+            };
+            const blockedPath = (abs) => {
+                if (conflictingOutputs.has(abs))
+                    return true;
+                for (const dir of parentsOf(abs))
+                    if (conflictingOutputs.has(dir))
+                        return true;
+                return false;
+            };
+            // Check the whole created tree before treating any descendant file as ours.
+            if (writes)
+                for (const dir of [...createdDirs].reverse()) {
+                    const expected = writes.get(dir);
+                    if (expected?.kind === 'directory' && !blockedPath(dir))
+                        checkCreatedDirectory(dir, expected);
+                }
+            const mayRestore = ({ rel, abs, bytes, mode, id }) => {
+                if (!writes)
+                    return true;
+                const written = writes.get(abs);
+                if (written === undefined || written?.kind === 'directory' || blockedPath(abs))
+                    return false;
+                try {
+                    if (!unchangedParents(abs)) {
+                        if (!blockedPath(abs))
+                            recordConflict(rel, abs);
                         return false;
-                    if (matchesImage(abs, writes.get(abs)))
+                    }
+                    checkRollbackPath?.(rel);
+                    if (bytes !== null && matchesImage(abs, { bytes, mode, id: written === null ? id : written.id }))
+                        return false;
+                    if (matchesImage(abs, written))
                         return true;
                 }
                 catch {
                     // An unreadable destination is not evidence that this operation still owns it.
                 }
-                conflicts.push(rel);
+                recordConflict(rel, abs);
                 return false;
             };
             for (const entry of saved) {
                 const { abs, bytes } = entry;
-                if (bytes === null && mayRestore(entry) && existsSync(abs) && !lstatSync(abs).isDirectory())
-                    rmSync(abs);
+                if (bytes !== null || (writes && writes.get(abs)?.kind !== 'file'))
+                    continue;
+                if (mayRestore(entry) && existsSync(abs) && !lstatSync(abs).isDirectory())
+                    this.removeOutput(abs);
             }
-            for (const [dir, created] of [...this.createdDirs].sort(([a], [b]) => b.length - a.length)) {
-                const relative = toPosix(path.relative(this.root, dir));
+            for (const dir of createdDirs) {
+                const relative = toPosix(path.relative(root, dir));
+                const expected = writes?.get(dir);
                 try {
-                    if (checkRollbackPath) {
-                        checkRollbackPath(relative);
-                        const current = lstatSync(dir, { bigint: true, throwIfNoEntry: false });
-                        if (!current)
+                    if (writes) {
+                        if (expected?.kind !== 'directory' || blockedPath(dir) || !checkCreatedDirectory(dir, expected))
                             continue;
-                        if (!current.isDirectory() || current.dev !== created.dev || current.ino !== created.ino) {
-                            conflicts.push(relative);
+                        if (!unchangedParents(dir)) {
+                            recordConflict(relative, dir);
                             continue;
                         }
                     }
                     rmdirSync(dir);
+                    if (expected?.kind === 'directory')
+                        for (const file of expected.paths)
+                            writes?.set(file, null);
                 }
                 catch (e) {
                     const code = e.code;
-                    if (code === 'ENOENT')
-                        continue;
-                    if (checkRollbackPath)
-                        conflicts.push(relative);
-                    else if (code !== 'ENOTEMPTY' && code !== 'EEXIST')
+                    if (writes)
+                        recordConflict(relative, dir);
+                    else if (code !== 'ENOENT' && code !== 'ENOTEMPTY' && code !== 'EEXIST')
                         throw e;
                 }
             }
-            for (const { abs } of dirs)
-                mkdirSync(abs, { recursive: true, mode: 0o700 });
+            const blockedStage = [];
+            if (pendingParents?.stage) {
+                const stage = pendingParents.stage;
+                for (const move of [...pendingParents.moves].reverse()) {
+                    const { dir, destination, backup, original, entry } = move;
+                    const rel = toPosix(path.relative(this.root, dir));
+                    try {
+                        const parentsUnchanged = unchangedParents(dir);
+                        pendingParents.checkPath(rel);
+                        if (parentsUnchanged && sameDirectory(lstatSync(stage.path, { bigint: true }), stage)) {
+                            const staged = lstatSync(backup, { bigint: true });
+                            if (staged.dev === entry.dev && staged.ino === entry.ino && staged.mode === entry.mode
+                                && !lstatSync(destination, { throwIfNoEntry: false })) {
+                                renameSync(backup, destination);
+                                continue;
+                            }
+                        }
+                    }
+                    catch {
+                        // Leave the staged entry in place if its destination changed.
+                    }
+                    recordConflict(rel, dir);
+                    blockedStage.push(move);
+                    blockedParents.add(entryId(original));
+                }
+            }
+            const mayRestoreDir = (abs) => !conflictingOutputs.has(abs) && unchangedParents(abs);
+            const restoredDirs = [];
+            for (const dir of dirs) {
+                const { rel, abs, mode, id } = dir;
+                if (!mayRestoreDir(abs) || (writes && writes.get(abs) === undefined))
+                    continue;
+                if (writes) {
+                    // A previously removed path must remain absent or have been cleared by rollback.
+                    let absent = false;
+                    try {
+                        checkRollbackPath?.(rel);
+                        absent = writes.get(abs) === null && matchesImage(abs, null) === true;
+                    }
+                    catch {
+                        // An inaccessible destination cannot be confirmed absent.
+                    }
+                    if (!absent) {
+                        recordConflict(rel, abs);
+                        continue;
+                    }
+                }
+                const created = mkdirSync(abs, { recursive: true, mode: 0o700 });
+                if (writes && !created) {
+                    recordConflict(rel, abs);
+                    continue;
+                }
+                // The umask can remove owner permissions needed to restore descendants.
+                if (created && mode !== null)
+                    chmodSync(abs, 0o700);
+                if (prunePathCheck && id !== undefined)
+                    restoredParentIds.set(id, entryId(lstatSync(abs, { bigint: true })));
+                restoredDirs.push(dir);
+            }
             for (const entry of saved) {
                 const { rel, abs, bytes, mode } = entry;
                 if (bytes === null || !mayRestore(entry))
                     continue;
                 const secure = atomic?.paths.has(rel) ? atomic : undefined;
                 const restoredMode = secure && !secure.restoreOriginalMode ? 0o600 : mode;
-                if (!existsSync(abs) || !readFileSync(abs).equals(bytes)) {
+                const written = writes?.get(abs);
+                const sameBytes = writes ? written?.kind === 'file' && written.bytes.equals(bytes)
+                    : existsSync(abs) && readFileSync(abs).equals(bytes);
+                if (!sameBytes) {
                     mkdirSync(path.dirname(abs), { recursive: true });
                     this.#configuration.atomicWrite(abs, bytes, { mode: restoredMode, stagingDir: secure?.stagingDir });
                 }
@@ -207,11 +478,13 @@ export class Writer {
                         chmodSync(abs, restoredMode);
                 }
             }
-            for (const { abs, mode } of dirs.reverse())
-                if (mode !== null)
+            for (const { abs, mode } of restoredDirs.reverse())
+                if (mode !== null && mayRestoreDir(abs))
                     chmodSync(abs, mode);
-            if (conflicts.length) {
-                throw new Error(`${error instanceof Error ? error.message : String(error)}. Manual recovery required for layout outputs changed during rollback: ${conflicts.join(', ')}`, { cause: error });
+            if (conflicts.size) {
+                const staged = blockedStage.map(({ dir, backup }) => `${toPosix(path.relative(this.root, dir))} (${backup})`);
+                const stage = staged.length ? `. Staged paths: ${staged.join(', ')}` : '';
+                throw new Error(`${error instanceof Error ? error.message : String(error)}. Manual recovery required for layout outputs changed during rollback: ${[...conflicts].join(', ')}${stage}`, { cause: error });
             }
             throw error;
         }
@@ -219,10 +492,21 @@ export class Writer {
             this.deferred = false;
             this.createdDirs.clear();
             this.#ownershipWrites = undefined;
+            this.#pendingParents = undefined;
+            for (const fd of this.#ownershipReadFds)
+                closeSync(fd);
+            this.#ownershipReadFds.clear();
+            if (!applied)
+                cleanParentStage(pendingParents, false);
         }
-        this.sources?.finalize();
-        this.layout?.finalize();
-        return result;
+        try {
+            this.sources?.finalize();
+            this.layout?.finalize();
+            return result;
+        }
+        finally {
+            cleanParentStage(pendingParents, true);
+        }
     }
     preflight(reject = this.#configuration.reject) {
         for (const rel of [...this.replacedFiles, ...this.replacedDirs])
@@ -278,8 +562,10 @@ export class Writer {
                         throw new Error(`Expected an empty replacement directory: ${rel}`);
                     mutations.remove(file);
                 }
-                else
+                else {
                     rmdirSync(file);
+                    this.#ownershipWrites?.set(file, null);
+                }
             }
             for (const s of this.staged) {
                 if (this.#group(s.rel)) {
@@ -310,8 +596,10 @@ export class Writer {
                         const first = path.resolve(firstCreated);
                         for (let dir = path.resolve(parent); dir === first || dir.startsWith(first + path.sep); dir = path.dirname(dir)) {
                             const created = lstatSync(dir, { bigint: true, throwIfNoEntry: false });
-                            if (created?.isDirectory())
-                                this.createdDirs.set(dir, created);
+                            if (created?.isDirectory()) {
+                                this.createdDirs.add(dir);
+                                this.#ownershipWrites?.set(dir, { kind: 'directory', stat: created, paths: [dir] });
+                            }
                             if (dir === first)
                                 break;
                         }
@@ -320,8 +608,17 @@ export class Writer {
                         const current = atomic?.paths.has(s.rel) ? 0o600
                             : (lstatSync(s.abs, { throwIfNoEntry: false })?.mode ?? (0o666 & ~process.umask())) & 0o7777;
                         const mode = process.platform === 'win32' ? null : this.#desiredMode(s, current);
-                        this.#configuration.atomicWrite(s.abs, s.buf, { mode, stagingDir: atomic?.stagingDir });
-                        this.#ownershipWrites.set(s.abs, { bytes: s.buf, mode });
+                        const written = { kind: 'file', bytes: s.buf, mode };
+                        const retainRead = mode !== null && !(mode & 0o400) ? (fd) => {
+                            this.#ownershipReadFds.add(fd);
+                            written.fd = fd;
+                        } : undefined;
+                        this.#configuration.atomicWrite(s.abs, s.buf, { mode, stagingDir: atomic?.stagingDir, ...(retainRead && { retainRead }) });
+                        this.#ownershipWrites.set(s.abs, written);
+                        if (mode !== null) {
+                            const stat = written.fd === undefined ? lstatSync(s.abs, { bigint: true }) : fstatSync(written.fd, { bigint: true });
+                            written.id = entryId(stat);
+                        }
                     }
                     else {
                         if (atomic?.paths.has(s.rel))
@@ -334,8 +631,10 @@ export class Writer {
                 (s.diskHash === null ? this.written : this.updated).push(s.rel);
                 this.files[s.rel] = s.newHash;
             }
-            if (!mutations)
+            if (!mutations) {
+                this.#recordCreatedAliases();
                 this.sources = this.commitBindings?.();
+            }
         }
         catch (error) {
             if (!this.deferred && !mutations)
@@ -349,6 +648,32 @@ export class Writer {
         this.commit(beforeWrites, atomic, mutations);
         return this.prune(mutations);
     }
+    #recordCreatedAliases() {
+        const writes = this.#ownershipWrites;
+        if (!writes || !this.createdDirs.size)
+            return;
+        const byId = new Map();
+        for (const dir of this.createdDirs) {
+            const entry = writes.get(dir);
+            if (entry?.kind === 'directory')
+                byId.set(entryId(entry.stat), entry);
+        }
+        for (const [file, expected] of writes) {
+            if (expected)
+                continue;
+            try {
+                const observed = lstatSync(file, { bigint: true, throwIfNoEntry: false });
+                const created = observed?.isDirectory() && byId.get(entryId(observed));
+                if (!created)
+                    continue;
+                created.paths.push(file);
+                writes.set(file, created);
+            }
+            catch {
+                // Only a lookup that resolves to the same directory belongs to this entry.
+            }
+        }
+    }
     #desiredMode(s, current) {
         if (s.mode === null || process.platform === 'win32')
             return current;
@@ -360,7 +685,8 @@ export class Writer {
     #applyMode(s, mutations) {
         if (s.mode === null || process.platform === 'win32')
             return false;
-        const current = statSync(s.abs).mode & 0o7777;
+        const stat = statSync(s.abs, { bigint: true });
+        const current = Number(stat.mode & 4095n);
         const desired = this.#desiredMode(s, current);
         if (desired === current)
             return false;
@@ -368,7 +694,7 @@ export class Writer {
             mutations.write(s.abs, s.buf, desired);
         else {
             chmodSync(s.abs, desired);
-            this.#ownershipWrites?.set(s.abs, { bytes: s.buf, mode: desired });
+            this.#ownershipWrites?.set(s.abs, { kind: 'file', bytes: s.buf, mode: desired, id: entryId(stat) });
         }
         return true;
     }
@@ -409,14 +735,90 @@ export class Writer {
                     this.#rmEmptyParents(path.dirname(abs));
             }
         }
+        if (this.#pendingParents)
+            this.#stageEmptyParents(this.#pendingParents);
         return removed;
+    }
+    #stageEmptyParents(prune) {
+        // Moving empty children first makes their empty parents eligible in the same pass.
+        for (const [dir, before] of [...prune.dirs].sort(([a], [b]) => b.length - a.length)) {
+            const rel = toPosix(path.relative(this.root, dir));
+            let destination = dir;
+            try {
+                prune.checkPath(rel);
+                const current = lstatSync(dir, { bigint: true, throwIfNoEntry: false });
+                if (!sameDirectory(current, before) || current.mode !== before.mode || readdirSync(dir).length)
+                    continue;
+                // Use the spelling stored on disk when an ownership path uses a case alias.
+                const parent = path.dirname(dir), basename = path.basename(dir);
+                try {
+                    const names = readdirSync(parent);
+                    const name = names.includes(basename) ? basename : names.find(name => sameDirectory(lstatSync(path.join(parent, name), { bigint: true, throwIfNoEntry: false }), before));
+                    if (name === undefined)
+                        continue;
+                    destination = path.join(parent, name);
+                }
+                catch (error) {
+                    const code = error.code;
+                    // A searchable parent may deny listing while still allowing access by name.
+                    if (code !== 'EACCES' && code !== 'EPERM')
+                        throw error;
+                }
+            }
+            catch {
+                continue;
+            }
+            if (!prune.stage) {
+                try {
+                    const stagingPath = mkdtempSync(path.join(path.resolve(prune.base), '.layout-prune-'));
+                    const stat = lstatSync(stagingPath, { bigint: true });
+                    prune.stage = { path: stagingPath, dev: stat.dev, ino: stat.ino, mode: stat.mode };
+                    if (!stat.isDirectory() || (stat.mode & 63n) !== 0n)
+                        break;
+                }
+                catch {
+                    break;
+                }
+            }
+            const stage = prune.stage, backup = path.join(stage.path, String(prune.moves.length));
+            try {
+                if (stage.dev !== before.dev || !sameDirectory(lstatSync(stage.path, { bigint: true }), stage))
+                    continue;
+                const current = lstatSync(destination, { bigint: true, throwIfNoEntry: false });
+                if (!sameDirectory(current, before) || current.mode !== before.mode || readdirSync(destination).length)
+                    continue;
+                renameSync(destination, backup);
+            }
+            catch {
+                // A failed move, including EXDEV, leaves the directory in place.
+                continue;
+            }
+            const move = { dir, destination, backup, original: before, entry: before, verified: false };
+            prune.moves.push(move);
+            const current = lstatSync(backup, { bigint: true });
+            move.entry = current;
+            move.verified = sameDirectory(current, before) && current.mode === before.mode && readdirSync(backup).length === 0;
+            if (!move.verified) {
+                throw new Error(`Layout directory changed during pruning: ${rel}`);
+            }
+        }
     }
     #rmEmptyParents(dir) {
         while (dir !== this.root && dir.startsWith(this.root)) {
             try {
-                if (readdirSync(dir).length > 0)
-                    break;
-                rmdirSync(dir);
+                if (this.#pendingParents) {
+                    if (this.#pendingParents.dirs.has(dir))
+                        break;
+                    const current = lstatSync(dir, { bigint: true });
+                    if (!current.isDirectory())
+                        break;
+                    this.#pendingParents.dirs.set(dir, current);
+                }
+                else {
+                    if (readdirSync(dir).length > 0)
+                        break;
+                    rmdirSync(dir);
+                }
             }
             catch {
                 break;

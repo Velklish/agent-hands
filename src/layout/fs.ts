@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { chmodSync, existsSync, lstatSync, mkdirSync, readdirSync, realpathSync, renameSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, closeSync, existsSync, fchmodSync, lstatSync, mkdirSync, openSync, readdirSync, realpathSync, renameSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 
 export const sha256 = (bytes: string | Uint8Array) => createHash('sha256').update(bytes).digest('hex');
@@ -7,17 +7,32 @@ export const toPosix = (file: string) => file.split(path.sep).join('/');
 export const isInnerRelPath = (file: unknown): file is string => typeof file === 'string'
   && Boolean(file.trim()) && !path.isAbsolute(file) && !file.split(/[\\/]/).includes('..');
 
-export function writeAtomic(file: string, bytes: string | NodeJS.ArrayBufferView, { mode = null, stagingDir }: { mode?: number | null; stagingDir?: string } = {}) {
+export function writeAtomic(file: string, bytes: string | NodeJS.ArrayBufferView,
+  { mode = null, stagingDir, retainRead }: { mode?: number | null; stagingDir?: string; retainRead?: (fd: number) => void } = {}) {
   const dir = path.dirname(file);
   mkdirSync(dir, { recursive: true });
   const temporary = path.join(stagingDir ?? dir, `.layout-${randomUUID()}`);
+  let fd: number | undefined;
   try {
-    writeFileSync(temporary, bytes, { flag: 'wx', mode: mode ?? undefined });
-    if (mode !== null) chmodSync(temporary, mode);
+    if (retainRead) {
+      // Open the new inode for reading as well as writing, even if its final mode denies reads by path.
+      fd = openSync(temporary, 'wx+', mode ?? undefined);
+      writeFileSync(fd, bytes);
+      if (mode !== null) fchmodSync(fd, mode);
+    } else {
+      writeFileSync(temporary, bytes, { flag: 'wx', mode: mode ?? undefined });
+      if (mode !== null) chmodSync(temporary, mode);
+    }
     renameSync(temporary, file);
+    if (fd !== undefined && retainRead) {
+      retainRead(fd);
+      fd = undefined;
+    }
   } catch (error) {
     rmSync(temporary, { recursive: true, force: true });
     throw error;
+  } finally {
+    if (fd !== undefined) closeSync(fd);
   }
 }
 

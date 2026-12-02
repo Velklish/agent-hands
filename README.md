@@ -38,7 +38,7 @@ npx --no-install agent-hands apply --config layout.json --state cursor-state.jso
 
 Keep the state file in a trusted directory outside the workspace. Use one file per workspace and target. Reuse it to update owned files; apply empty lists with the same state to retire them. An existing unmanaged file or an edited owned file causes a refusal. Preview prints paths rather than configuration contents. See the [layout API](docs/reference/layout.md) and [bundled assets](assets/README.md).
 
-If writing or renaming the ownership record fails, `apply` rolls back layout changes before returning the error. A process interruption is different: see [manual recovery](docs/reference/layout.md#recover-an-interrupted-cli-apply) before retrying.
+If writing or renaming the ownership record fails, `apply` rolls back file changes before returning the error. On POSIX, where private staging is available on the same filesystem, it moves empty parents back with their original permissions. For process interruptions, see [manual recovery](docs/reference/layout.md#recover-an-interrupted-cli-apply) before retrying.
 
 ## Manage workspace hooks
 

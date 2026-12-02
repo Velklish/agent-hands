@@ -10,6 +10,7 @@
 - Resolve percent-encoded paths in packaged Markdown links using Node's file URL rules.
 - Report Git process launch failures separately from missing checkouts and origins in repository navigation, freshness and local status.
 - Make Git helpers and adapter renderers module-local while keeping the package root API stable.
+- Stage empty layout directories on POSIX before publishing ownership and restore their original permissions on rollback.
 
 ## 0.2.0
 

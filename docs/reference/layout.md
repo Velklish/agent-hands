@@ -84,9 +84,23 @@ to use the standalone transaction. Staged data and rendered previews can contain
 values; don't send them as diagnostics.
 
 Use `applyLayout(plan, previous, { publishOwnership })` to publish a caller-owned
-record after the writes. The callback must report any publication failure before replacing
-the prior record. When it throws, layout restores outputs that still match its writes.
-It preserves and names outputs changed in the meantime.
+record after applying file changes. The callback must report any publication failure
+before replacing the prior record. On POSIX, layout moves empty parents to private staging
+on the same filesystem before invoking the callback. It verifies that each moved entry
+is the original empty directory with unchanged permissions. If verification fails,
+layout rejects publication and attempts to return the entry to its original path.
+On rollback, layout restores staged parents with their original permissions before
+recreating explicitly replaced directories and restoring files. If rollback detects a
+changed destination, layout preserves the change and reports the path. For a blocked
+staged entry, it retains the entry and reports the staging path. Rollback skips descendants
+of blocked entries and of entries that failed staging verification. Layout continues
+restoring independent outputs. Checks and subsequent filesystem
+operations are separate system calls, so concurrent changes between them can escape
+detection. Successful publication leaves only staging cleanup. When private staging
+or a same-filesystem move is unavailable on POSIX, empty parents can remain in the
+workspace.
+On Windows, pruning removes empty parents directly and rollback recreates the directories
+needed to restore files.
 
 ### Deliver caller-rendered output
 
