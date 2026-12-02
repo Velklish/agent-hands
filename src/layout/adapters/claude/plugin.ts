@@ -5,7 +5,7 @@ import { sha256 } from '../../fs.js';
 import { snapshot, type TargetChange } from '../../../hooks/hook-journal.js';
 import type { ExternalHookChange } from '../../../hooks/hook-operation.js';
 import type { WorkspaceRegistration, WorkspaceRegistrationPlan, WorkspaceRegistrationInspection, WorkspaceRegistrationStatus } from '../../../hooks/options.js';
-import { inspectRegistration, registrationEvidence, registrationPreflight, registrationUnchanged, type RegistrationRequest } from './registration.js';
+import { inspectRegistration, registrationEvidence, registrationPostcondition, registrationUnchanged, type RegistrationRequest } from './registration.js';
 
 const validName = (name: unknown): name is string => typeof name === 'string' && /^[a-z0-9][a-z0-9-]*$/.test(name) && !Object.hasOwn(Object.prototype,name);
 const validVersion = (version: unknown): version is string => typeof version === 'string' && /^\d+\.\d+\.\d+(?:[-+][A-Za-z0-9.-]+)?$/.test(version);
@@ -105,7 +105,7 @@ export function plugin(root:string,local:string,settings:TargetChange,input:Work
     binarySha256 = sha256(readFileSync(binary));
   } catch { throw new Error('Unsupported registration binary'); }
   const request: RegistrationRequest = {platform:process.platform,marketplace,plugin,directory,step:current.installed?'update':'install'};
-  registrationPreflight(request,root,before);
+  registrationPostcondition(request,before.settings ?? '{}');
   let versionConfirmed = false;
   const launch = (args: string[], readVersion = false) => spawnSync(binary,args,{
     cwd:root, timeout:readVersion ? 10_000 : 120_000, killSignal:'SIGKILL', maxBuffer:4096,

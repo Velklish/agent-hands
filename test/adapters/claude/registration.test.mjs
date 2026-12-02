@@ -1,4 +1,10 @@
 import assert from 'node:assert/strict';
+import test from 'node:test';
+import { readdirSync, realpathSync, writeFileSync } from 'node:fs';
+import path from 'node:path';
+import { applyWorkspaceHooks, planWorkspaceHooks, inspectWorkspaceHookOperation } from 'agent-hands';
+import { snapshot } from '../../../dist/hooks/hook-journal.js';
+import { put, scratch } from '../../fixtures.mjs';
 import { registrationPostcondition, registrationEvidence } from '../../../dist/layout/adapters/claude/registration.js';
 
 const request = { platform: 'linux', plugin: 'subject', marketplace: 'market', directory: '/fixture/market', step: 'install' };
@@ -65,3 +71,59 @@ const updated = {...success,installations:installations({...row,version:'1.0.1',
 assert.ok(registrationEvidence(updating,'/fixture/project','1.0.1',success,updated,0,'/fixture/cache/1.0.1'));
 assert.ok(!registrationEvidence(updating,'/fixture/project','1.0.0',success,success,0,row.installPath));
 assert.ok(!registrationEvidence(updating,'/fixture/project','1.0.2',success,updated,0,'/fixture/cache/1.0.2'));
+
+const hookRequest = (root,accountHome) => ({
+  root,target:'claude',enabled:true,hooks:[],preferences:{disabledSkills:['fixture']},
+  registration:{
+    plugin:'subject',marketplace:'fixture',directory:path.join(root,'market'),executable:path.join(root,'claude'),
+    version:'1.0.0',fingerprint:'a'.repeat(64),accountHome,
+  },
+});
+const skipRegistration = process.arch !== 'arm64' || !['darwin','linux'].includes(process.platform);
+for (const [client, launch, message] of [
+  ['Claude Code',true,'External hook step failed'],
+  ['Other Client',false,'Unconfirmed registration binary version'],
+]) test('Claude registration apply with 2.1.323 (' + client + ')', {skip:skipRegistration}, t => {
+  const root = realpathSync(scratch(t)), home = realpathSync(scratch(t));
+  const input = hookRequest(root,home);
+  const {directory,executable} = input.registration;
+  put(root,'market/.gitkeep','');
+  writeFileSync(executable,[
+    '#!/bin/sh',
+    'printf \'%s\\n\' "$@" >> "$0.calls"',
+    'if [ "$1" = --version ]; then',
+    "  printf '2.1.323 (" + client + ")\\n'",
+    '  exit 0',
+    'fi',
+    'exit 7',
+    '',
+  ].join('\n'),{mode:0o700});
+
+  assert.equal(planWorkspaceHooks(input).changed,true);
+  assert.deepEqual(readdirSync(root,{recursive:true}).sort(),['claude','market','market/.gitkeep']);
+  assert.deepEqual(readdirSync(home,{recursive:true}),[]);
+
+  assert.throws(() => applyWorkspaceHooks(input),{message});
+  const args = launch ? ['--version','plugin','marketplace','add',directory,'--scope','project'] : ['--version'];
+  assert.equal(snapshot(executable + '.calls'),args.join('\n') + '\n');
+  assert.equal(snapshot(path.join(root,'.claude/settings.json')),null);
+  assert.deepEqual(inspectWorkspaceHookOperation({root,accountHome:home}),{pending:false,registration:false});
+});
+
+test('Claude registration refuses unsupported registry and settings snapshots before apply', {skip:skipRegistration}, t => {
+  for (const [accountFile,file,raw,message] of [
+    [true,'.claude/plugins/installed_plugins.json','{"version":1,"plugins":{}}','Unsupported installation registry'],
+    [false,'.claude/settings.json','{"enabledPlugins":{"subject@fixture":false}}','Plugin disabled by project'],
+  ]) {
+    const root = realpathSync(scratch(t)), home = realpathSync(scratch(t));
+    const input = hookRequest(root,home);
+    put(root,'market/.gitkeep','');
+    writeFileSync(input.registration.executable,'#!/bin/sh\nexit 99\n',{mode:0o700});
+    const protectedFile = put(accountFile ? home : root,file,raw);
+    for (const run of [planWorkspaceHooks,applyWorkspaceHooks]) {
+      assert.throws(() => run(input),{message});
+      assert.equal(snapshot(protectedFile),raw);
+      assert.deepEqual(inspectWorkspaceHookOperation({root,accountHome:home}),{pending:false,registration:false});
+    }
+  }
+});

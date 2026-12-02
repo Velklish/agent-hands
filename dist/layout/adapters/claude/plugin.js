@@ -3,7 +3,7 @@ import { lstatSync, readFileSync, realpathSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { sha256 } from '../../fs.js';
 import { snapshot } from '../../../hooks/hook-journal.js';
-import { inspectRegistration, registrationEvidence, registrationPreflight, registrationUnchanged } from './registration.js';
+import { inspectRegistration, registrationEvidence, registrationPostcondition, registrationUnchanged } from './registration.js';
 const validName = (name) => typeof name === 'string' && /^[a-z0-9][a-z0-9-]*$/.test(name) && !Object.hasOwn(Object.prototype, name);
 const validVersion = (version) => typeof version === 'string' && /^\d+\.\d+\.\d+(?:[-+][A-Za-z0-9.-]+)?$/.test(version);
 const validFingerprint = (fingerprint) => typeof fingerprint === 'string' && /^[a-f0-9]{64}$/.test(fingerprint);
@@ -132,7 +132,7 @@ export function plugin(root, local, settings, input) {
         throw new Error('Unsupported registration binary');
     }
     const request = { platform: process.platform, marketplace, plugin, directory, step: current.installed ? 'update' : 'install' };
-    registrationPreflight(request, root, before);
+    registrationPostcondition(request, before.settings ?? '{}');
     let versionConfirmed = false;
     const launch = (args, readVersion = false) => spawnSync(binary, args, {
         cwd: root, timeout: readVersion ? 10_000 : 120_000, killSignal: 'SIGKILL', maxBuffer: 4096,

@@ -12,7 +12,7 @@ try {
   fs.cpSync('dist',path.join(root,'dist'),{recursive:true});
   fs.mkdirSync(path.join(root,'test','hooks'),{recursive:true});
   fs.copyFileSync('test/hooks/planner.test.mjs',path.join(root,'test','hooks','planner.test.mjs'));
-  fs.writeFileSync(path.join(root,'package.json'),'{"type":"module"}');
+  fs.copyFileSync('package.json',path.join(root,'package.json'));
   const file = path.join(root,'dist/hooks/hook-plan.js');
   const baseline = fs.readFileSync(file,'utf8');
   const run = () => spawnSync(process.execPath,['test/hooks/planner.test.mjs'],{cwd:root,encoding:'utf8'});
@@ -31,6 +31,11 @@ try {
   const registration = 'test/adapters/claude/registration.test.mjs';
   fs.mkdirSync(path.join(root,path.dirname(registration)),{recursive:true});
   fs.copyFileSync(registration,path.join(root,registration));
+  fs.copyFileSync('test/fixtures.mjs',path.join(root,'test/fixtures.mjs'));
+  for (const dependency of ['yaml','smol-toml']) {
+    const directory = path.join('node_modules',dependency);
+    fs.cpSync(directory,path.join(root,directory),{recursive:true});
+  }
   const operation = 'test/hooks/hook-operation.test.mjs';
   fs.copyFileSync(operation,path.join(root,operation));
   const native = 'dist/layout/adapters/claude/registration.js';

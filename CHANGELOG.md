@@ -3,6 +3,7 @@
 ## Unreleased
 
 - Report interrupted GitLab response body reads as network failures.
+- Inspect the Claude Code registry snapshot once during registration planning and cover the apply-time version check with an offline executable.
 
 ## 0.2.0
 

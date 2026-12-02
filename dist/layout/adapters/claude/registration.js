@@ -92,10 +92,6 @@ export function registrationUnchanged(request, before, after) {
         return false;
     }
 }
-export function registrationPreflight(request, project, before) {
-    registrationPostcondition(request, before.settings ?? '{}');
-    return inspectRegistration(request, project, before);
-}
 export function inspectRegistration(request, project, before) {
     const markets = registry(before.marketplaces);
     const installs = registry(before.installations);

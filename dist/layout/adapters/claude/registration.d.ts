@@ -12,13 +12,6 @@ export interface RegistrationSnapshot {
     readonly installations: string | null;
 }
 export declare function registrationUnchanged(request: RegistrationRequest, before: RegistrationSnapshot, after: RegistrationSnapshot): boolean;
-export declare function registrationPreflight(request: RegistrationRequest, project: string, before: RegistrationSnapshot): {
-    marketplace: boolean;
-    directory: unknown;
-    installed: boolean;
-    version: unknown;
-    installPath: unknown;
-};
 export declare function inspectRegistration(request: Pick<RegistrationRequest, 'marketplace' | 'plugin'> & {
     directory?: string;
 }, project: string, before: RegistrationSnapshot): {

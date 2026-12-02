@@ -51,6 +51,8 @@ npx --no-install agent-hands hooks-inspect --config hooks.json
 
 If an apply is interrupted, run `npx --no-install agent-hands hooks-recover --config hooks.json` with the original configuration. See [workspace hooks](docs/reference/hooks.md) for the single-target form and the JavaScript API.
 
+For Claude Code plugin registration, planning reads the project and account state. Apply checks the selected executable's `--version` output before running a native registration command.
+
 ## Find a repository
 
 With `{"root":"/absolute/workspace"}` in `repos.json`, run `npx --no-install agent-hands path --config repos.json example`. The matching checkout must exist in `repos/` or `external/`. `zone` inspects local checkouts. `clone` and `fresh` explicitly contact remotes. For URL routing add `"hosts":{"github.com":"external"}`; no host is enabled by default. For JavaScript use `createNavigation` from `agent-hands`. See [repository navigation](docs/reference/repository-navigation.md).

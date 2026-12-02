@@ -19,3 +19,4 @@ An `—` outcome means that `result.md` did not name one. An `—` commit means 
 - <a id="ah-13"></a>`AH-13-trim-internal-layout-test-debt` · 2026-11-28 · completed · — · Trim internal helpers and redundant layout checks without changing the API
 - <a id="ah-14"></a>`AH-14-split-voice-profile` · 2026-11-28 · completed · — · Load author voice rules only for writing requests
 - <a id="ah-9.2"></a>`AH-9.2-classify-gitlab-body-read-errors` · 2026-12-02 · completed · — · Distinguish GitLab response read failures from malformed JSON
+- <a id="ah-11.1"></a>`AH-11.1-verify-registration-version-on-apply` · 2026-12-02 · completed · — · Verify the supported Claude version during hook application
