@@ -65,6 +65,8 @@ For GitLab API requests, import `gitLabClient` from `agent-hands`. Interrupted r
 
 The JavaScript API reports a Git process launch failure with a `git-launch` diagnostic in checkout lookup, freshness results and local status. See [the diagnostic shapes](docs/reference/repository-navigation.md#command-and-transport-interfaces).
 
+For a pinned checkout, use `gitCloneSha` from `agent-hands` with exclusive access to the destination until the call returns. A failed clone leaves a pre-existing empty destination in place.
+
 The standalone [voice profile tool](profiles/my-voice/README.md) requires Python 3.10 or newer. `bundledAssets.voiceCalibration` locates its skill, template, references and scripts. Supplied samples do not require local history access.
 
 ## Run a selected Node entrypoint

@@ -29,3 +29,4 @@ An `—` outcome means that `result.md` did not name one. An `—` commit means 
 - <a id="ah-17"></a>`AH-17-internal-export-cleanup` · 2026-12-02 · completed · — · Keep internal adapter and Git helpers module-local
 - <a id="ah-13.2"></a>`AH-13.2-trim-private-module-exports` · 2026-12-02 · batch AH-17 · — · Remove unused module exports while keeping the package API stable
 - <a id="ah-8.1"></a>`AH-8.1-preserve-pruned-directory-modes` · 2026-12-02 · completed · — · Preserve directory permissions when layout publication rolls back
+- <a id="ah-2.1"></a>`AH-2.1-preserve-existing-clone-destination` · 2026-12-02 · completed · — · Keep a pre-existing empty directory after a failed SHA clone

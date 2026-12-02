@@ -11,6 +11,7 @@
 - Report Git process launch failures separately from missing checkouts and origins in repository navigation, freshness and local status.
 - Make Git helpers and adapter renderers module-local while keeping the package root API stable.
 - Stage empty layout directories on POSIX before publishing ownership and restore their original permissions on rollback.
+- Run SHA clones with the destination's native Git configuration and permissions. Roll back failed clones under exclusive caller access, preserving pre-existing empty destinations and restoring their timestamps to the available precision.
 
 ## 0.2.0
 
