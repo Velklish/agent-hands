@@ -16,7 +16,13 @@ def timestamp(value):
         if isinstance(value, (float, int)) and not isinstance(value, bool):
             value = datetime.fromtimestamp(value / 1000 if value > 1e11 else value, timezone.utc)
         elif isinstance(value, str):
-            value = datetime.fromisoformat(value.replace("Z", "+00:00"))
+            # Python 3.10 expects a dot and three or six digits in a seconds fraction.
+            value = re.sub(
+                r"^([0-9]{4}-[0-9]{2}-[0-9]{2}.[0-9]{2}:[0-9]{2}:[0-9]{2})[.,]([0-9]+)(?=[+-]|$)",
+                lambda match: match[1] + "." + match[2][:6].ljust(6, "0"),
+                value.replace("Z", "+00:00"),
+            )
+            value = datetime.fromisoformat(value)
         if not isinstance(value, datetime) or value.tzinfo is None:
             return None
         return value.astimezone(timezone.utc).isoformat(timespec="microseconds").replace("+00:00", "Z")

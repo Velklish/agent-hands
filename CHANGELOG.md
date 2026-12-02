@@ -15,6 +15,7 @@
 - Require the visible author-loading instruction in split voice profiles and preserve literal trailing hashes in migration heading titles.
 - Bundle the Markdown parser with the voice calibration skill for offline profile editing without a separate Python package installation.
 - Parse leading voice profile metadata with the installed YAML dependency, preserving lists and original line endings during migration. Profile editing uses Node.js 26 or newer. Evidence collection still runs with Python alone.
+- Preserve fractional seconds with a decimal point or comma in voice evidence timestamps and UTC period bounds on Python 3.10.
 
 ## 0.2.0
 

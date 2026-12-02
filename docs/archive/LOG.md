@@ -31,3 +31,4 @@ An `—` outcome means that `result.md` did not name one. An `—` commit means 
 - <a id="ah-8.1"></a>`AH-8.1-preserve-pruned-directory-modes` · 2026-12-02 · completed · — · Preserve directory permissions when layout publication rolls back
 - <a id="ah-2.1"></a>`AH-2.1-preserve-existing-clone-destination` · 2026-12-02 · completed · — · Keep a pre-existing empty directory after a failed SHA clone
 - <a id="ah-14.1"></a>`AH-14.1-recognize-voice-profile-markdown` · 2026-12-02 · completed · — · Recognize the author-profile instruction and exact migration heading
+- <a id="ah-14.2"></a>`AH-14.2-preserve-fractional-collector-timestamps` · 2026-12-02 · completed · — · Keep fractional-second collector timestamps on Python 3.10

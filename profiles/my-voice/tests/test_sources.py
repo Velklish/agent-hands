@@ -154,10 +154,11 @@ class SourceTests(unittest.TestCase):
     def test_timestamp_and_period_are_utc_and_half_open(self):
         report = Report('test', '2026-01-01T00:00:00Z', '2026-01-02T00:00:00Z')
         report.add('yes', 's', '2026-01-01T03:00:00.5+03:00', 'Synthetic user prose', {})
+        report.add('comma', 's', '2026-01-01T03:00:00,5+03:00', 'Synthetic user prose', {})
         report.add('before', 's', '2025-12-31T23:59:59Z', 'Before', {})
         report.add('end', 's', '2026-01-02T00:00:00Z', 'After', {})
-        self.assertEqual(['yes'], [m['id'] for m in report.messages])
-        self.assertEqual('2026-01-01T00:00:00.500000Z', report.messages[0]['timestamp'])
+        self.assertEqual(['yes', 'comma'], [m['id'] for m in report.messages])
+        self.assertEqual(['2026-01-01T00:00:00.500000Z'] * 2, [m['timestamp'] for m in report.messages])
         self.assertIsNone(timestamp('2026-01-01T12:00:00'))
 
     def test_duplicates_use_identity_not_text_only(self):

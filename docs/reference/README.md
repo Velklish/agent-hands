@@ -19,6 +19,8 @@ installs the development tools. `npm run typecheck` checks the TypeScript source
 checks the documentation and tracker; `npx --no-install backslop status` shows planned work.
 Voice calibration uses Python 3.10 or newer. The evidence collector uses the Python standard library. The profile editor ships its Markdown parser and uses Node.js 26 or newer to load `yaml` from the installed `agent-hands` package. See [editor setup](../../profiles/my-voice/skills/my-voice-calibrate/references/calibration.md#profile-editor-setup) for copied skill directories and offline use.
 
+The [evidence collector](../../profiles/my-voice/skills/my-voice-calibrate/references/calibration.md#collect-evidence) preserves fractional seconds to microsecond precision when filtering by a UTC period.
+
 Run `node --test test/assets.test.mjs` to check the packaged Markdown in an
 extracted archive. Local links and reference definitions must point to a shipped
 file, including definitions with a destination on the next line or in a

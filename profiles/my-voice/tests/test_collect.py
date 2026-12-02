@@ -64,6 +64,29 @@ class CollectTests(unittest.TestCase):
             self.assertEqual(json.loads(stdout.getvalue())['sources'][0]['messages'], 1)
             self.assertEqual(json.loads(output.read_text())['sources'][0]['messages'][0]['text'], 'PRIVATE TEXT')
 
+    def test_cli_filters_samples_at_fractional_utc_boundaries(self):
+        for sample_separator, bound_separator in (('.', '.'), (',', '.'), ('.', ',')):
+            with self.subTest(samples=sample_separator, bounds=bound_separator), tempfile.TemporaryDirectory() as temporary:
+                samples = Path(temporary) / 'samples.json'
+                output = Path(temporary) / 'corpus.json'
+                samples.write_text(json.dumps([
+                    {'id': 'before', 'text': 'Before start', 'timestamp': f'2026-01-01T00:00:00{sample_separator}119999Z'},
+                    {'id': 'start', 'text': 'At start', 'timestamp': f'2026-01-01T03:00:00{sample_separator}1200+03:00'},
+                    {'id': 'inside', 'text': 'Inside period', 'timestamp': f'2026-01-01T00:00:00{sample_separator}1201299Z'},
+                    {'id': 'end', 'text': 'At end', 'timestamp': f'2025-12-31T21:00:00{sample_separator}120130-03:00'},
+                ]), encoding='utf-8')
+                with contextlib.redirect_stdout(io.StringIO()):
+                    self.assertEqual(main(['--samples', str(samples), '--language', 'en', '--output', str(output),
+                                           '--since', f'2026-01-01T00:00:00{bound_separator}12Z',
+                                           '--until', f'2026-01-01T00:00:00{bound_separator}12013Z']), 0)
+                corpus = json.loads(output.read_text(encoding='utf-8'))
+                self.assertEqual({'since': '2026-01-01T00:00:00.120000Z', 'until': '2026-01-01T00:00:00.120130Z'},
+                                 corpus['period'])
+                source, = corpus['sources']
+                self.assertEqual([('start', '2026-01-01T00:00:00.120000Z'), ('inside', '2026-01-01T00:00:00.120129Z')],
+                                 [(message['id'], message['timestamp']) for message in source['messages']])
+                self.assertEqual(2, source['stats']['outside_period'])
+
     def test_cli_rejects_existing_output_before_collecting(self):
         with tempfile.TemporaryDirectory() as temporary:
             output = Path(temporary) / 'sessions.json'
