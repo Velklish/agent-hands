@@ -60,7 +60,7 @@
     "docs/reference/*.md",
     "examples/hooks.mjs"
   ],
-  "version": "0.2.0",
+  "version": "0.3.0",
   "bin": {
     "agent-hands": "bin/agent-hands.js"
   }
