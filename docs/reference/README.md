@@ -19,6 +19,15 @@ installs the development tools. `npm run typecheck` checks the TypeScript source
 checks the documentation and tracker; `npx --no-install backslop status` shows planned work.
 The standalone voice profile uses the Python standard library.
 
+Run `node --test test/assets.test.mjs` to check the packaged Markdown in an
+extracted archive. Local links and reference definitions must point to a shipped
+file, including definitions with a destination on the next line or in a
+blockquote. Fragments in Markdown must match a heading or an HTML anchor in
+that file. Local paths follow Node's `file:` URL rules. If the pathname has a
+malformed escape or an encoded path separator that Node rejects, the check
+reports the original link as broken. The check skips external URLs, link
+examples in code and footnote prose. It still checks links inside footnotes.
+
 Backslop `v1.0.0` resolves to commit `202c91f2639ba28a7a02996eaf1cd82a357705d0`
 in its public GitHub repository. The dependency uses the tag's public HTTPS archive;
 the lockfile records its integrity. Updating it is an explicit project decision.

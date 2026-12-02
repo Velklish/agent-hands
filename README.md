@@ -73,4 +73,6 @@ Import `enterEntrypoint` from `agent-hands` to run a file with an explicitly cho
 
 `npm run test:package -- --version-only` compares the manifest, lockfile, install tag and current changelog heading without building or installing anything.
 
+Run `node --test test/assets.test.mjs` to check local Markdown links and heading fragments in the package archive.
+
 [MIT](LICENSE), copyright Velklish.
