@@ -1,7 +1,7 @@
 import { readOnlyAgent, yamlValue } from '../../subagents.js';
 import { mergedMcpPath } from '../../adapter.js';
 import { renderMcpJson } from '../../mcp.js';
-export function transpileCursor(a) {
+function transpileCursor(a) {
     const fm = ['---', `name: ${yamlValue(a.name)}`, `description: ${yamlValue(a.description)}`];
     if (a.model)
         fm.push(`model: ${yamlValue(a.model)}`);

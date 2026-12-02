@@ -9,6 +9,7 @@
 - Check packaged Markdown for missing reference targets and fragments, including continued and quoted definitions. Recognize actual HTML anchors and skip link examples in code.
 - Resolve percent-encoded paths in packaged Markdown links using Node's file URL rules.
 - Report Git process launch failures separately from missing checkouts and origins in repository navigation, freshness and local status.
+- Make Git helpers and adapter renderers module-local while keeping the package root API stable.
 
 ## 0.2.0
 

@@ -14,7 +14,7 @@ export const DEFAULT_BRANCH_FALLBACK = ['master', 'main'];
 export function branchOfOriginRef(ref) {
     return ref.replace(/^refs\/remotes\/origin\//, '');
 }
-export function defaultBranch(repoAbs, run = (...args) => gitRun(['-C', repoAbs, ...args])) {
+function defaultBranch(repoAbs, run = (...args) => gitRun(['-C', repoAbs, ...args])) {
     const lookup = run('symbolic-ref', '--quiet', 'refs/remotes/origin/HEAD');
     if (gitLaunchFailed(lookup))
         return null;

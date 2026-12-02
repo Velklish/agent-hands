@@ -8,7 +8,7 @@ export function urlAuthority(url) {
     return (match?.[1] ?? match?.[2])?.replace(/^.*@/, '').toLowerCase() || null;
 }
 export const urlHost = (url) => urlAuthority(url)?.replace(/:\d+$/, '') ?? null;
-export const barePath = (url) => String(url).replace(/\/+$/, '').replace(URL_PREFIX, '');
+const barePath = (url) => String(url).replace(/\/+$/, '').replace(URL_PREFIX, '');
 export function parseUrl(url) {
     const nsPath = barePath(url).replace(/\/-\/.*$/, '').replace(/\.git$/, '');
     const group = /^groups(?:\/(.*))?$/.exec(nsPath);

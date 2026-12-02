@@ -48,6 +48,23 @@ test('emitted facade graph stays within runtime', () => {
   graph(root,'layout/adapters/codex/transports.js','codex');
 });
 
+test('emitted Git and adapter helpers remain module-local', async () => {
+  const exported = [];
+  for (const [file,names] of [
+    ['git/address',['barePath']],
+    ['git/layout',['SKIP_DIRS','nsSegments']],
+    ['git/fresh',['defaultBranch']],
+    ['layout/adapters/claude/index',['transpileClaude']],
+    ['layout/adapters/cursor/index',['transpileCursor']],
+    ['layout/adapters/codex/index',['transpileCodex']],
+    ['layout/adapters/opencode/index',['transpileOpencode']],
+  ]) {
+    const module = await import(`../dist/${file}.js`);
+    exported.push(...names.filter(name => Object.hasOwn(module,name)));
+  }
+  assert.deepEqual(exported,[]);
+});
+
 test('emitted import guard rejects computed imports, side-effect imports and re-exports', t => {
   const root = scratch(t);
   for (const [source,reason] of [

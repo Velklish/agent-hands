@@ -10,7 +10,7 @@ export function urlAuthority(url: unknown) {
   return (match?.[1] ?? match?.[2])?.replace(/^.*@/, '').toLowerCase() || null;
 }
 export const urlHost = (url: unknown) => urlAuthority(url)?.replace(/:\d+$/, '') ?? null;
-export const barePath = (url: unknown) => String(url).replace(/\/+$/, '').replace(URL_PREFIX, '');
+const barePath = (url: unknown) => String(url).replace(/\/+$/, '').replace(URL_PREFIX, '');
 
 export function parseUrl(url: unknown) {
   const nsPath = barePath(url).replace(/\/-\/.*$/, '').replace(/\.git$/, '');

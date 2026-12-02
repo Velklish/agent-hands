@@ -5,7 +5,7 @@ const CLAUDE_TOOLS = new Map([
     ['read', 'Read'], ['grep', 'Grep'], ['glob', 'Glob'], ['bash', 'Bash'],
     ['edit', 'Edit'], ['write', 'Write'], ['webfetch', 'WebFetch'], ['websearch', 'WebSearch'],
 ]);
-export function transpileClaude(a) {
+function transpileClaude(a) {
     const fm = ['---', `name: ${yamlValue(a.name)}`, `description: ${yamlValue(a.description)}`];
     if (Array.isArray(a.tools) && a.tools.length) {
         fm.push(`tools: ${yamlValue(a.tools.map((t) => CLAUDE_TOOLS.get(t.toLowerCase()) ?? t).join(', '))}`);

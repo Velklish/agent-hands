@@ -5,7 +5,7 @@ import { codexTransportConflicts, renderCodexConfig } from './config.js';
 import { codexServerTransports, readCodexTransportSource } from './transports.js';
 import { isAbsolute } from 'node:path';
 import { tomlQuote, tomlBlock } from '../../toml.js';
-export function transpileCodex(a) {
+function transpileCodex(a) {
     const lines = [`name = ${tomlQuote(a.name)}`, `description = ${tomlQuote(a.description)}`];
     if (a.model)
         lines.push(`model = ${tomlQuote(a.model)}`);

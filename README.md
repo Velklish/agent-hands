@@ -12,6 +12,8 @@ npm install --save-exact git+https://github.com/Velklish/agent-hands.git#v0.2.0
 
 The tag includes compiled ESM and TypeScript declarations. No build step, global CLI, Git hook or npm release is required. The consuming project's lockfile records the resolved commit.
 
+Import the public API from the package root, `agent-hands`.
+
 ## Try a layout
 
 In an installed project, save this as `example.mjs` and run `node example.mjs`. It creates a workspace directory and an explicit configuration for the CLI.

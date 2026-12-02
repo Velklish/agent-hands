@@ -6,7 +6,7 @@ import { codexServerTransports, readCodexTransportSource, type CodexTransport } 
 import { isAbsolute } from 'node:path';
 import { tomlQuote, tomlBlock } from '../../toml.js';
 
-export function transpileCodex(a: AgentDefinition) {
+function transpileCodex(a: AgentDefinition) {
   const lines = [`name = ${tomlQuote(a.name)}`, `description = ${tomlQuote(a.description)}`];
   if (a.model) lines.push(`model = ${tomlQuote(a.model)}`);
   if (readOnlyAgent(a)) lines.push('sandbox_mode = "read-only"');

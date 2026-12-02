@@ -2,7 +2,7 @@ import { type AgentDefinition, readOnlyAgent, yamlValue } from '../../subagents.
 import { mergedMcpPath, type LayoutAdapter } from '../../adapter.js';
 import { renderMcpJson } from '../../mcp.js';
 
-export function transpileCursor(a: AgentDefinition) {
+function transpileCursor(a: AgentDefinition) {
   const fm = ['---', `name: ${yamlValue(a.name)}`, `description: ${yamlValue(a.description)}`];
   if (a.model) fm.push(`model: ${yamlValue(a.model)}`);
   if (readOnlyAgent(a)) fm.push('readonly: true');

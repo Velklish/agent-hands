@@ -3,7 +3,7 @@ import { mergedMcpPath, type LayoutAdapter, reportMcpIssues } from '../../adapte
 import { object, serverHash } from '../../mcp.js';
 import { renderOpencodeConfig } from './config.js';
 
-export function transpileOpencode(a: AgentDefinition) {
+function transpileOpencode(a: AgentDefinition) {
   const fm = ['---', `description: ${yamlValue(a.description)}`, 'mode: subagent'];
   if (a.model) fm.push(`model: ${yamlValue(a.model)}`);
   if (readOnlyAgent(a)) {

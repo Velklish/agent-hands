@@ -29,7 +29,8 @@ names each skipped resource without opening it. A selected skill still needs a r
 | Codex | `.codex/skills/`, `.codex/agents/` | `.codex/config.toml`, whole file; refuses a foreign file |
 | OpenCode | `.opencode/skills/`, `.opencode/agents/` | `opencode.json`, owned server keys |
 
-The adapter for the selected target renders its own format. Rules are copied in order to
+The adapter for the selected target renders its own format. Adapter renderers are internal.
+Rules are copied in order to
 `.agents/rules/<target>/0001.md`, `.agents/rules/<target>/0002.md`, and so on. Select these files
 explicitly in the session; applying a layout does not instruct a running agent to read them.
 

@@ -7,7 +7,7 @@ export const SANDBOX_ZONE = 'sandbox';
 export const ZONES = [REPOS_ZONE, EXTERNAL_ZONE] as const;
 export const WORKSPACE_DIRS = [...ZONES, SANDBOX_ZONE] as const;
 type Zone = typeof ZONES[number];
-export const SKIP_DIRS = new Set(['node_modules', 'bin', 'obj', 'packages', 'dist', 'build', 'target', 'vendor']);
+const SKIP_DIRS = new Set(['node_modules', 'bin', 'obj', 'packages', 'dist', 'build', 'target', 'vendor']);
 
 export const isDirectory = (dir: string) => { try { return statSync(dir).isDirectory(); } catch { return false; } };
 
@@ -47,7 +47,7 @@ export function zoneRoots(root: string) { return ZONES.map((z) => path.join(root
 export function collidesWithZoneName(segments: string[]) { return segments[0] === EXTERNAL_ZONE; }
 export function isCloneDir(abs: string) { return existsSync(path.join(abs, '.git')); }
 export function zoneOfNs(nsPath: unknown) { return String(nsPath).split('/')[0] === EXTERNAL_ZONE ? EXTERNAL_ZONE : REPOS_ZONE; }
-export function nsSegments(nsPath: unknown) {
+function nsSegments(nsPath: unknown) {
   const parts = String(nsPath).split('/').filter(Boolean);
   return zoneOfNs(nsPath) === EXTERNAL_ZONE ? parts.slice(1) : parts;
 }

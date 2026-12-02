@@ -2,7 +2,7 @@ import { readOnlyAgent, yamlValue } from '../../subagents.js';
 import { mergedMcpPath, reportMcpIssues } from '../../adapter.js';
 import { object, serverHash } from '../../mcp.js';
 import { renderOpencodeConfig } from './config.js';
-export function transpileOpencode(a) {
+function transpileOpencode(a) {
     const fm = ['---', `description: ${yamlValue(a.description)}`, 'mode: subagent'];
     if (a.model)
         fm.push(`model: ${yamlValue(a.model)}`);

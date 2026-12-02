@@ -38,7 +38,7 @@ export function branchOfOriginRef(ref: string) {
   return ref.replace(/^refs\/remotes\/origin\//, '');
 }
 
-export function defaultBranch(repoAbs: string, run = (...args: string[]) => gitRun(['-C', repoAbs, ...args])) {
+function defaultBranch(repoAbs: string, run = (...args: string[]) => gitRun(['-C', repoAbs, ...args])) {
   const lookup = run('symbolic-ref', '--quiet', 'refs/remotes/origin/HEAD');
   if (gitLaunchFailed(lookup)) return null;
   const head = gitOutput(lookup);

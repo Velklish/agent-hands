@@ -26,3 +26,5 @@ An `—` outcome means that `result.md` did not name one. An `—` commit means 
 - <a id="ah-16"></a>`AH-16-shipped-markdown-targets` · 2026-12-02 · completed · — · Verify shipped Markdown reference and fragment targets
 - <a id="ah-13.1"></a>`AH-13.1-check-packaged-markdown-targets` · 2026-12-02 · batch AH-16 · — · Catch missing reference targets and fragments in packaged Markdown
 - <a id="ah-9.1"></a>`AH-9.1-distinguish-git-launch-errors` · 2026-12-02 · completed · — · Distinguish Git launch errors from missing checkouts and remotes
+- <a id="ah-17"></a>`AH-17-internal-export-cleanup` · 2026-12-02 · completed · — · Keep internal adapter and Git helpers module-local
+- <a id="ah-13.2"></a>`AH-13.2-trim-private-module-exports` · 2026-12-02 · batch AH-17 · — · Remove unused module exports while keeping the package API stable

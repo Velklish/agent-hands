@@ -3,7 +3,6 @@ export declare const isUrl: (target: unknown) => boolean;
 export declare const isDiskPath: (target: unknown) => boolean;
 export declare function urlAuthority(url: unknown): string | null;
 export declare const urlHost: (url: unknown) => string | null;
-export declare const barePath: (url: unknown) => string;
 export declare function parseUrl(url: unknown): {
     nsPath: string;
     group: boolean;
