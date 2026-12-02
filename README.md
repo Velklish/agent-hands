@@ -63,6 +63,10 @@ For GitLab API requests, import `gitLabClient` from `agent-hands`. Interrupted r
 
 The standalone [voice profile tool](profiles/my-voice/README.md) requires Python 3.10 or newer. `bundledAssets.voiceCalibration` locates its skill, template, references and scripts. Supplied samples do not require local history access.
 
+## Run a selected Node entrypoint
+
+Import `enterEntrypoint` from `agent-hands` to run a file with an explicitly chosen Node executable. A caller running from a file, stdin, or an eval expression can use the same target and arguments. See [runtime entry points](docs/reference/README.md#runtime-entry-points) for the inherited options and process behavior.
+
 ## Development
 
 `npm ci --registry=https://registry.npmjs.org` installs locked dependencies. `npm run test:all -- --require-clean` runs the full Backslop gates once on a committed checkout. They check documentation, strict types, tracked distribution files against a fresh build, the Node and Python suites, Git and hook mutation probes, and clean installations. After source changes, run `npm run build` and commit the regenerated `dist/` files. `npm run test:package` checks the candidate tarball and simulates an exact-tag Git install in a temporary mirror. The release tag in the project stays separate from this mirror.

@@ -48,10 +48,68 @@ export function supportsNode(version, minimumMajor) {
     }
     return Number(/^(\d+)\./.exec(version)?.[1]) >= minimumMajor;
 }
+function fileLaunchFlags(execArgv) {
+    const flags = [];
+    for (let index = 0; index < execArgv.length; index++) {
+        const flag = execArgv[index];
+        const [option, value] = flag.split('=', 2);
+        const name = option.startsWith('--') ? option.replaceAll('_', '-') : option;
+        switch (name) {
+            case '--input-type':
+            case '--eval':
+            case '-e':
+            case '-pe':
+            case '--vfs-load':
+            case '--watch-path':
+            case '--build-snapshot-config':
+            case '--snapshot-blob':
+            case '--build-sea':
+            case '--experimental-sea-config':
+                if (value === undefined)
+                    index++;
+                break;
+            case '--run': {
+                const next = execArgv[index + 1];
+                if (value === undefined && next !== undefined && !next.startsWith('-'))
+                    index++;
+                break;
+            }
+            case '--print':
+            case '--no-print':
+            case '-p': {
+                // Node treats a following non-option token as the print expression.
+                const next = execArgv[index + 1];
+                if (next && !next.startsWith('-'))
+                    index++;
+                break;
+            }
+            case '--interactive':
+            case '-i':
+            case '--entry-url':
+            case '--check':
+            case '-c':
+            case '--test':
+            case '--bench':
+            case '--watch':
+            case '--build-snapshot':
+            case '--help':
+            case '-h':
+            case '--version':
+            case '-v':
+            case '--v8-options':
+            case '--completion-bash':
+            case '--prof-process':
+                break;
+            default:
+                flags.push(flag);
+        }
+    }
+    return flags;
+}
 // True means the caller can load its main module in the current process.
 export async function enterEntrypoint(target, args, options = {}) {
     const selected = parseRuntimeTarget(target);
-    const nodeArgs = [...process.execArgv, ...entrypointArgv(selected, args)];
+    const nodeArgs = [...fileLaunchFlags(process.execArgv), ...entrypointArgv(selected, args)];
     const descriptor = options && Object.getOwnPropertyDescriptor(options, 'replaceProcess');
     const replaceProcess = descriptor?.value;
     if (!options || typeof options !== 'object' || ![null, Object.prototype].includes(Object.getPrototypeOf(options)) ||

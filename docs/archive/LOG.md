@@ -22,3 +22,4 @@ An `—` outcome means that `result.md` did not name one. An `—` commit means 
 - <a id="ah-11.1"></a>`AH-11.1-verify-registration-version-on-apply` · 2026-12-02 · completed · — · Verify the supported Claude version during hook application
 - <a id="ah-15"></a>`AH-15-hook-batch-regression` · 2026-12-02 · completed · — · Verify callback shifts through the public hook batch
 - <a id="ah-11.2"></a>`AH-11.2-assert-public-hook-batch-shifts` · 2026-12-02 · batch AH-15 · — · Assert callback shifts through the public batch API
+- <a id="ah-6.1"></a>`AH-6.1-launch-entrypoint-from-stdin` · 2026-12-02 · completed · — · Run the selected Node entrypoint from a module on stdin
