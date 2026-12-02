@@ -73,6 +73,28 @@ test('all targets preflight before delivery and individual updates preserve sibl
   assert.deepEqual(bytes(),before);
   assert.throws(() => applyWorkspaceHooks({root,...select('opencode')}),/Unsupported/);
 });
+test('public hook batches report a callback shift only until the change is applied',t => {
+  const root = fixture(t);
+  const claude = select('claude'), cursor = select('cursor');
+  const kept = {...cursor.hooks[0],owner:'kept',command:'kept'};
+  applyWorkspaceHooks({root,selections:[claude,{...cursor,hooks:[...cursor.hooks,kept]}]});
+  const cursorFile = path.join(root,documents.cursor);
+  const before = readFileSync(cursorFile,'utf8');
+  const callbacks = JSON.parse(before).hooks.sessionStart;
+  assert.deepEqual(callbacks.map(callback => callback.command),['fixture','kept']);
+  const siblingFiles = [documents.claude,'.agent-hands/hooks/claude/ownership.json'];
+  const siblingBytes = () => siblingFiles.map(file => readFileSync(path.join(root,file),'utf8'));
+  const siblings = siblingBytes();
+
+  const input = {root,selections:[claude,{...cursor,hooks:[kept]}]};
+  assert.deepEqual(planWorkspaceHooks(input),{changed:true,shifted:true});
+  assert.equal(readFileSync(cursorFile,'utf8'),before);
+  assert.deepEqual(applyWorkspaceHooks(input),{changed:true,shifted:true});
+  assert.deepEqual(JSON.parse(readFileSync(cursorFile,'utf8')).hooks.sessionStart,[callbacks[1]]);
+  assert.deepEqual(planWorkspaceHooks(input),{changed:false,shifted:false});
+  assert.deepEqual(applyWorkspaceHooks(input),{changed:false,shifted:false});
+  assert.deepEqual(siblingBytes(),siblings);
+});
 test('confirmed legacy callbacks and named preferences migrate without adopting their neighbors',t => {
   const root = fixture(t), dir = path.join(root,'.claude'), file = path.join(dir,'settings.json');
   mkdirSync(dir);

@@ -5,23 +5,23 @@ import path from 'node:path';
 import { prepareHookDocument } from '../../dist/hooks/hook-delivery.js';
 
 // Advance only the planner fixture's input images; transaction behavior is covered separately.
-function advancePlans(documents, warnShift) {
-  const plans = documents.map(prepareHookDocument);
-  if (plans.some(plan => plan.shifted)) warnShift();
-  for (const {file,after} of plans.flatMap(plan => plan.changes)) {
+function advancePlan(document) {
+  const {changes,shifted} = prepareHookDocument(document);
+  for (const {file,after} of changes) {
     if (after === null) fs.rmSync(file,{force:true});
     else fs.writeFileSync(file,after);
   }
+  return shifted;
 }
 
-for (const target of Object.keys({ claude:'nested',codex:'nested',cursor:'flat' })) {
+for (const target of ['claude','codex','cursor']) {
   const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(),'hook-delivery-')));
   try {
     const document = path.join(root,'document');
     const state = path.join(root,'ownership');
     const intent = { owner:'subject',event:'Example',shell:{},callback:{ command:'first' } };
     const spec = { target,document,state,intents:[intent] };
-    const deliver = (patch = {}) => advancePlans([{ ...spec,...patch }],() => assert.fail('Unexpected shift'));
+    const deliver = (patch = {}) => assert.equal(advancePlan({ ...spec,...patch }),false);
     deliver();
     const installed = fs.readFileSync(document,'utf8');
     deliver();
@@ -45,10 +45,10 @@ for (const target of Object.keys({ claude:'nested',codex:'nested',cursor:'flat' 
     const personal = { ...spec,document:path.join(root,'personal'),state:path.join(root,'personal-state') };
     const initial = target === 'cursor' ? { version:1,hooks:{ Example:[] } } : { hooks:{ Example:[{ hooks:[] }] } };
     fs.writeFileSync(personal.document,JSON.stringify(initial));
-    advancePlans([pristine,personal],() => assert.fail('Unexpected shift'));
-    let warnings = 0;
-    advancePlans([{ ...pristine,intents:[] },{ ...personal,intents:[] }],() => warnings++);
-    assert.equal(warnings,1);
+    for (const document of [pristine,personal]) {
+      assert.equal(advancePlan(document),false);
+      advancePlan({ ...document,intents:[] });
+    }
     assert.equal(fs.existsSync(pristine.document),false);
     assert.deepEqual(JSON.parse(fs.readFileSync(personal.document,'utf8')),initial);
     console.log(`PASS ${target}: only proved structure is removed`);
@@ -56,11 +56,11 @@ for (const target of Object.keys({ claude:'nested',codex:'nested',cursor:'flat' 
     if (target !== 'cursor') {
       const mixed = { ...spec,document:path.join(root,'mixed'),state:path.join(root,'mixed-state') };
       fs.writeFileSync(mixed.document,JSON.stringify({ hooks:{ Example:[{ hooks:[] }] } }));
-      advancePlans([mixed],() => assert.fail('Unexpected shift'));
+      assert.equal(advancePlan(mixed),false);
       const moved = JSON.parse(fs.readFileSync(mixed.document,'utf8'));
       moved.hooks.Example[0].hooks.push(moved.hooks.Example[1].hooks.pop());
       fs.writeFileSync(mixed.document,JSON.stringify(moved));
-      advancePlans([{ ...mixed,intents:[] }],() => {});
+      advancePlan({ ...mixed,intents:[] });
       assert.deepEqual(JSON.parse(fs.readFileSync(mixed.document,'utf8')).hooks.Example,[{ hooks:[] },{ hooks:[] }]);
       console.log(`PASS ${target}: callback relocation does not transfer group ownership`);
     }

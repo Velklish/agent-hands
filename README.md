@@ -51,6 +51,8 @@ npx --no-install agent-hands hooks-inspect --config hooks.json
 
 If an apply is interrupted, run `npx --no-install agent-hands hooks-recover --config hooks.json` with the original configuration. See [workspace hooks](docs/reference/hooks.md) for the single-target form and the JavaScript API.
 
+A batch reports `shifted: true` when any selection removes a callback. An unchanged retry reports `shifted: false`.
+
 For Claude Code plugin registration, planning reads the project and account state. Apply checks the selected executable's `--version` output before running a native registration command.
 
 ## Find a repository

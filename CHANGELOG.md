@@ -4,6 +4,7 @@
 
 - Report interrupted GitLab response body reads as network failures.
 - Inspect the Claude Code registry snapshot once during registration planning and cover the apply-time version check with an offline executable.
+- Verify callback shifts and unchanged retries through the public hook batch API, including batches with an unchanged target.
 
 ## 0.2.0
 

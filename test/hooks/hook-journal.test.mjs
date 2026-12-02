@@ -10,15 +10,16 @@ try {
   const targets = files.map(file => ({ file,before:null,after:'managed' }));
   const journal = parseHookJournal(JSON.stringify({ version:1, phase:'pending', targets }),files);
   writeFileSync(files[1],'manual');
-  assert.throws(() => applyTargets(journal));
-  assert.equal(snapshot(files[0]),null);
+  assert.throws(() => applyTargets(journal),{message:'Protected target changed'});
+  assert.deepEqual(files.map(snapshot),[null,'manual']);
   rmSync(files[1]);
   applyTargets(journal);
-  writeFileSync(files[0],'manual');
-  assert.throws(() => rollbackTargets(journal));
-  assert.equal(snapshot(files[0]),'manual');
-  assert.equal(snapshot(files[1]),'managed');
-  writeFileSync(files[0],'managed');
+  for (const index of [0,1]) {
+    writeFileSync(files[index],'manual');
+    assert.throws(() => rollbackTargets(journal),{message:'Protected target has an unrecognized value'});
+    assert.deepEqual(files.map(snapshot),index === 0 ? ['manual','managed'] : ['managed','manual']);
+    writeFileSync(files[index],'managed');
+  }
   assert.throws(() => rollbackTargets({ ...journal,phase:'committed' }));
   assert.throws(() => parseHookJournal(JSON.stringify(journal),files.toReversed()));
   rollbackTargets(journal);

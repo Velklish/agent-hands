@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'; const check = (name,ok) => assert.ok(ok
 import { mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { applyTargets, rollbackTargets, snapshot } from '../../dist/hooks/hook-journal.js';
+import { snapshot } from '../../dist/hooks/hook-journal.js';
 import { assertHookOperationIdle } from '../../dist/hooks/hook-operation.js';
 import { applyWorkspaceHooks, planWorkspaceHooks, inspectWorkspaceHookOperation } from 'agent-hands';
 import { put, scratch } from '../fixtures.mjs';
@@ -14,18 +14,6 @@ function refused(action,expected) {
 
 const root = realpathSync(mkdtempSync(path.join(os.tmpdir(),'hook-negative-')));
 try {
-  const config = path.join(root,'config');
-  const state = path.join(root,'state');
-  const targets = [config,state].map(file => ({ file,before:null,after:'new' }));
-  const journal = { version:1,phase:'pending',targets };
-  writeFileSync(state,'unexpected');
-  const blocked = refused(() => applyTargets(journal));
-  check('a changed later target prevents the first write',blocked && snapshot(config) === null && snapshot(state) === 'unexpected');
-
-  writeFileSync(config,'new');
-  const kept = refused(() => rollbackTargets(journal));
-  check('third state prevents rollback of all targets',kept && snapshot(config) === 'new' && snapshot(state) === 'unexpected');
-
   const scope = { directory:root,pointers:[path.join(root,'other-project')] };
   writeFileSync(path.join(root,'pending.json'),'journal published before any pointer');
   check('another project detects the account journal before publishing pointers',refused(() => assertHookOperationIdle(scope)));
