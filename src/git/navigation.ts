@@ -4,8 +4,9 @@ import { isDiskPath, isUrl, routeUrl, sameRepositoryUrl, type RouteHost } from '
 import { findRepo, type Candidate } from './fuzzy.js';
 import { discoverRoot, EXTERNAL_ZONE, isCloneDir, isDirectory, normalizeNs, nsUnderZone, repoAbsPath,
   relativeInside, underTakenZoneName, WORKSPACE_DIRS, zoneOfNs } from './layout.js';
-import { freshenRepo } from './fresh.js';
-import { gitClone, gitOutput, gitRun, timedOut, GIT_LOCAL_TIMEOUT_MS } from './process.js';
+import { freshenRepo, gitLaunchFailed } from './fresh.js';
+import { gitClone, gitError, gitOutput, timedOut, GIT_LOCAL_TIMEOUT_MS } from './process.js';
+import { runGitProbe } from './launch.js';
 import { scanZone } from './state.js';
 
 export function ensureWorkspaceDirs(root: string) {
@@ -17,6 +18,7 @@ export type NavigationProblem = { code: 'empty' | 'search-disabled' | 'search-un
   | { code: 'reserved' | 'outside-zones' | 'unsafe-namespace' | 'not-checkout'; abs: string; exists: boolean }
   | { code: 'local-timeout'; abs: string; command: 'rev-parse'; timeoutMs: number }
   | { code: 'git-probe-terminated'; abs: string; signal: NodeJS.Signals }
+  | { code: 'git-launch'; abs: string; command: 'rev-parse' | 'config'; detail: string }
   | { code: 'enclosing-repo'; abs: string; top: string; zone: typeof WORKSPACE_DIRS[number] };
 
 export class NavigationError extends Error {
@@ -24,7 +26,7 @@ export class NavigationError extends Error {
 }
 
 function checkoutTopLevel(abs: string) {
-  const result = gitRun(['-C', abs, 'rev-parse', '--show-toplevel'], { timeoutMs: GIT_LOCAL_TIMEOUT_MS });
+  const result = runGitProbe(['-C', abs, 'rev-parse', '--show-toplevel'], { timeoutMs: GIT_LOCAL_TIMEOUT_MS });
   if (timedOut(result)) {
     throw new NavigationError(`Local Git rev-parse timed out after ${GIT_LOCAL_TIMEOUT_MS / 1000} s: ${abs}`, [],
       { code: 'local-timeout', abs, command: 'rev-parse', timeoutMs: GIT_LOCAL_TIMEOUT_MS });
@@ -32,6 +34,11 @@ function checkoutTopLevel(abs: string) {
   if (result.signal) {
     throw new NavigationError(`Local Git rev-parse terminated with ${result.signal}: ${abs}`, [],
       { code: 'git-probe-terminated', abs, signal: result.signal });
+  }
+  if (gitLaunchFailed(result)) {
+    const detail = gitError(result, undefined, false);
+    throw new NavigationError(`Cannot start Git rev-parse for ${abs}: ${detail}`, [],
+      { code: 'git-launch', abs, command: 'rev-parse', detail });
   }
   const top = gitOutput(result);
   return top ? path.resolve(top) : null;
@@ -62,10 +69,12 @@ function enclosingZone(root: string, abs: string, top: string | null) {
 }
 
 export class OriginError extends NavigationError {
-  constructor(readonly reason: 'unreadable' | 'ambiguous' | 'missing' | 'mismatch', readonly abs: string) {
-    super(reason === 'unreadable' ? `Cannot read the origin of the existing clone: ${abs}`
+  constructor(readonly reason: 'unreadable' | 'ambiguous' | 'missing' | 'mismatch', readonly abs: string,
+    problem?: Extract<NavigationProblem, { code: 'git-launch' }>) {
+    super(problem ? `Cannot start Git config for ${abs}: ${problem.detail}`
+      : reason === 'unreadable' ? `Cannot read the origin of the existing clone: ${abs}`
       : reason === 'ambiguous' ? `The existing clone has more than one origin URL: ${abs}`
-        : `Repository destination is already occupied by a different or unknown origin: ${abs}`);
+        : `Repository destination is already occupied by a different or unknown origin: ${abs}`, [], problem);
   }
 }
 
@@ -76,7 +85,10 @@ function checkOrigin(abs: string, url: string, routeHost: RouteHost, { allowMiss
   const metadataOnly = directory && !existsSync(path.join(metadata, 'HEAD'));
   const local = directory && !metadataOnly ? ['--git-dir', metadata] : [];
   const scope = metadataOnly ? ['--file', path.join(metadata, 'config')] : [];
-  const result = gitRun(['-C', abs, ...local, 'config', ...scope, '--includes', '--null', '--get-all', 'remote.origin.url']);
+  const result = runGitProbe(['-C', abs, ...local, 'config', ...scope, '--includes', '--null', '--get-all', 'remote.origin.url']);
+  if (gitLaunchFailed(result)) {
+    throw new OriginError('unreadable', abs, { code: 'git-launch', abs, command: 'config', detail: gitError(result, undefined, false) });
+  }
   const missing = result.status === 1 && !result.error && !result.signal && !result.stderr && !result.stdout;
   if (missing && allowMissing) return;
   if (missing) throw new OriginError('missing', abs);

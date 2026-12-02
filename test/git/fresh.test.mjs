@@ -4,8 +4,7 @@ import { syncBuiltinESMExports } from 'node:module';
 import { existsSync, mkdirSync, readFileSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { test } from 'node:test';
-import { freshenRepo } from '../../dist/git/fresh.js';
-import { createNavigation, ensureWorkspaceDirs, runRepositoryCommand } from '../../dist/git/navigation.js';
+import { createNavigation, ensureWorkspaceDirs, freshenRepo, readDefaultBranch, runRepositoryCommand } from 'agent-hands';
 import { checkout, command, commit, fixture, git, posix, routeHost, seed, stubGit } from './fixture.mjs';
 
 const tip = (dir, ref = 'HEAD') => git(dir, 'rev-parse', ref);
@@ -330,6 +329,70 @@ test('a timed-out setup probe is not evidence of a missing checkout or origin', 
     if (previous === undefined) delete process.env.GIT_TEST_HANG_LOCAL;
     else process.env.GIT_TEST_HANG_LOCAL = previous;
   }
+});
+
+test('fresh distinguishes Git launch failure from missing checkout or origin', t => {
+  const root = fixture(t);
+  const origin = seed(path.join(root, 'origin'));
+  const dir = checkout(origin, path.join(root, 'work'));
+  commit(origin, 'second');
+  assert.deepEqual(freshenRepo(root).warnings, [{ code: 'not-repo', repoAbs: root }]);
+  assert.deepEqual(freshenRepo(origin).warnings, [{ code: 'no-origin' }]);
+
+  const missingGit = path.join(root, 'unavailable', 'git');
+  const spawnSync = childProcess.spawnSync;
+  const commands = [];
+  let failedCommand;
+  t.mock.method(childProcess, 'spawnSync', (exe, args, options) => {
+    commands.push(args[2]);
+    return spawnSync(args[2] === failedCommand ? missingGit : exe, args, options);
+  });
+  syncBuiltinESMExports();
+  t.after(() => { t.mock.restoreAll(); syncBuiltinESMExports(); });
+
+  const detail = `spawnSync ${missingGit} ENOENT`;
+  for (const command of ['rev-parse', 'remote']) {
+    failedCommand = command;
+    commands.length = 0;
+    const state = freshenRepo(dir);
+    assert.deepEqual(state.warnings, [{ code: 'git-launch', command, detail }]);
+    assert.equal(state.fetchOk, false);
+    assert.deepEqual(commands, command === 'rev-parse' ? ['rev-parse'] : ['rev-parse', 'remote']);
+  }
+  failedCommand = 'fetch';
+  assert.deepEqual(freshenRepo(dir).warnings, [{ code: 'fetch', issue: { code: 'git-launch', detail } }]);
+  failedCommand = 'merge';
+  const state = freshenRepo(dir);
+  assert.equal(state.fetchOk, true);
+  assert.equal(state.updated, false);
+  assert.deepEqual(state.warnings, [{ code: 'update', branch: 'main', behind: 1, issue: { code: 'git-launch', detail } }]);
+});
+
+test('default lookup launch errors stop freshness fallback', t => {
+  const root = fixture(t);
+  const dir = checkout(seed(path.join(root, 'source')), path.join(root, 'work'));
+  git(dir, 'config', 'remote.origin.followRemoteHEAD', 'never');
+  const missingGit = path.join(root, 'unavailable', 'git');
+  const spawnSync = childProcess.spawnSync;
+  let failedRef = 'HEAD';
+  t.mock.method(childProcess, 'spawnSync', (exe, args, ...rest) =>
+    spawnSync(args.at(-1) === `refs/remotes/origin/${failedRef}` ? missingGit : exe, args, ...rest));
+  syncBuiltinESMExports();
+  t.after(() => { t.mock.restoreAll(); syncBuiltinESMExports(); });
+
+  function checkUnknownDefault(command) {
+    const state = freshenRepo(dir);
+    assert.deepEqual([state.branch, readDefaultBranch(dir)], [null, null]);
+    assert.deepEqual(state.warnings, [{ code: 'git-launch', command, detail: `spawnSync ${missingGit} ENOENT` }]);
+  }
+  checkUnknownDefault('symbolic-ref');
+  git(dir, 'remote', 'set-head', 'origin', '--delete');
+  failedRef = 'master';
+  checkUnknownDefault('rev-parse');
+
+  failedRef = undefined;
+  const fallback = freshenRepo(dir);
+  assert.deepEqual([fallback.branch, readDefaultBranch(dir), fallback.warnings], ['main', 'main', []]);
 });
 
 

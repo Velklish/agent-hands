@@ -1,15 +1,31 @@
-import { gitRun, gitOutput, gitError, timedOut, GIT_NET_TIMEOUT_MS, GIT_LOCAL_TIMEOUT_MS } from './process.js';
-const issue = (run, auth, timeoutMs) => timedOut(run) ? { timeoutMs } : { detail: gitError(run, auth, false) };
+import { gitOutput, gitError, timedOut, GIT_NET_TIMEOUT_MS, GIT_LOCAL_TIMEOUT_MS } from './process.js';
+import { runGitProbe as gitRun } from './launch.js';
+export function gitLaunchFailed(run) {
+    return run.status === null && !run.signal && !!run.error && 'code' in run.error
+        && !timedOut(run) && run.error.code !== 'ENOBUFS';
+}
+function issue(run, auth, timeoutMs) {
+    if (timedOut(run))
+        return { timeoutMs };
+    const detail = gitError(run, auth, false);
+    return gitLaunchFailed(run) ? { code: 'git-launch', detail } : { detail };
+}
 export const DEFAULT_BRANCH_FALLBACK = ['master', 'main'];
 export function branchOfOriginRef(ref) {
     return ref.replace(/^refs\/remotes\/origin\//, '');
 }
 export function defaultBranch(repoAbs, run = (...args) => gitRun(['-C', repoAbs, ...args])) {
-    const head = gitOutput(run('symbolic-ref', '--quiet', 'refs/remotes/origin/HEAD'));
+    const lookup = run('symbolic-ref', '--quiet', 'refs/remotes/origin/HEAD');
+    if (gitLaunchFailed(lookup))
+        return null;
+    const head = gitOutput(lookup);
     if (head)
         return branchOfOriginRef(head);
     for (const br of DEFAULT_BRANCH_FALLBACK) {
-        if (run('rev-parse', '--verify', '--quiet', `refs/remotes/origin/${br}`).status === 0)
+        const result = run('rev-parse', '--verify', '--quiet', `refs/remotes/origin/${br}`);
+        if (gitLaunchFailed(result))
+            return null;
+        if (result.status === 0)
             return br;
     }
     return null;
@@ -44,6 +60,10 @@ export function freshenRepo(repoAbs, { timeoutMs = GIT_NET_TIMEOUT_MS, localTime
             }
             else if (result.signal) {
                 res.warnings.push({ code: 'local-terminated', command, signal: result.signal });
+                localFailed = true;
+            }
+            else if (gitLaunchFailed(result)) {
+                res.warnings.push({ code: 'git-launch', command, detail: gitError(result, undefined, false) });
                 localFailed = true;
             }
         }

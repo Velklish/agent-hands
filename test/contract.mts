@@ -1,5 +1,26 @@
 import { applyLayout, parseLayout, planLayout, readLayoutState, type LayoutChangeSet, type LayoutInput, type LayoutPlan, type LayoutResult } from 'agent-hands';
 import { planWorkspaceHooks, applyWorkspaceHooks, recoverWorkspaceHooks, type WorkspaceHookDiagnostic, type WorkspaceHookInput, type WorkspaceHookResult } from 'agent-hands';
+import { freshenRepo, type FreshWarning } from 'agent-hands';
+
+function renderFreshWarning(warning: FreshWarning): string {
+  switch (warning.code) {
+    case 'not-repo': return `Not a repository: ${warning.repoAbs}`;
+    case 'no-origin': return 'No origin';
+    case 'unknown-default': return 'Unknown default branch';
+    case 'local-timeout': return `${warning.command} timed out after ${warning.timeoutMs} ms`;
+    case 'local-terminated': return `${warning.command} terminated with ${warning.signal}`;
+    case 'git-launch': return `Could not start Git ${warning.command}: ${warning.detail}`;
+    case 'fetch': return 'Fetch failed';
+    case 'missing-local': return `Missing local branch ${warning.branch}`;
+    case 'unknown-divergence': return `Unknown divergence for ${warning.branch}`;
+    case 'blocked': return `Update blocked for ${warning.branch}`;
+    case 'update': return `Update failed for ${warning.branch}`;
+  }
+  const exhaustive: never = warning;
+  return exhaustive;
+}
+void freshenRepo('/project').warnings.map(renderFreshWarning);
+
 const hookInput: WorkspaceHookInput = { root:'/example',target:'claude',enabled:true,hooks:[{ owner:'example',event:'SessionStart',command:'example',timeout:4 }] };
 const hookResult: WorkspaceHookResult = planWorkspaceHooks(hookInput);
 const hookDiagnostics: readonly WorkspaceHookDiagnostic[] | undefined = hookResult.diagnostics;

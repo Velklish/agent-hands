@@ -1,19 +1,30 @@
 import type { SpawnSyncReturns } from 'node:child_process';
-import { gitRun, gitOutput, gitError, timedOut, GIT_NET_TIMEOUT_MS, GIT_LOCAL_TIMEOUT_MS, type GitAuth } from './process.js';
+import { gitOutput, gitError, timedOut, GIT_NET_TIMEOUT_MS, GIT_LOCAL_TIMEOUT_MS, type GitAuth } from './process.js';
+import { runGitProbe as gitRun } from './launch.js';
 
-type Issue = { timeoutMs: number } | { detail: string };
+type LaunchIssue = { code: 'git-launch'; detail: string };
+type Issue = { timeoutMs: number } | { code?: never; detail: string } | LaunchIssue;
 export type FreshWarning = { code: 'not-repo'; repoAbs: string }
   | { code: 'no-origin' | 'unknown-default' }
   | { code: 'local-timeout'; command: string; timeoutMs: number }
   | { code: 'local-terminated'; command: string; signal: NodeJS.Signals }
+  | (LaunchIssue & { command: string })
   | { code: 'fetch'; issue: Issue }
   | { code: 'missing-local'; branch: string; fetchOk: boolean }
   | { code: 'unknown-divergence'; branch: string }
   | { code: 'blocked'; branch: string; behind: number; ahead: number; tree: 'clean' | 'dirty' | 'unknown' }
   | { code: 'update'; branch: string; behind: number; issue: Issue };
 
-const issue = (run: SpawnSyncReturns<string>, auth: GitAuth | undefined, timeoutMs: number): Issue =>
-  timedOut(run) ? { timeoutMs } : { detail: gitError(run, auth, false) };
+export function gitLaunchFailed(run: SpawnSyncReturns<string>) {
+  return run.status === null && !run.signal && !!run.error && 'code' in run.error
+    && !timedOut(run) && run.error.code !== 'ENOBUFS';
+}
+
+function issue(run: SpawnSyncReturns<string>, auth: GitAuth | undefined, timeoutMs: number): Issue {
+  if (timedOut(run)) return { timeoutMs };
+  const detail = gitError(run, auth, false);
+  return gitLaunchFailed(run) ? { code: 'git-launch', detail } : { detail };
+}
 
 export interface FreshResult<W = FreshWarning> {
   branch: string | null; checkout: string | null; behind: number | null; ahead: number | null;
@@ -28,10 +39,14 @@ export function branchOfOriginRef(ref: string) {
 }
 
 export function defaultBranch(repoAbs: string, run = (...args: string[]) => gitRun(['-C', repoAbs, ...args])) {
-  const head = gitOutput(run('symbolic-ref', '--quiet', 'refs/remotes/origin/HEAD'));
+  const lookup = run('symbolic-ref', '--quiet', 'refs/remotes/origin/HEAD');
+  if (gitLaunchFailed(lookup)) return null;
+  const head = gitOutput(lookup);
   if (head) return branchOfOriginRef(head);
   for (const br of DEFAULT_BRANCH_FALLBACK) {
-    if (run('rev-parse', '--verify', '--quiet', `refs/remotes/origin/${br}`).status === 0) return br;
+    const result = run('rev-parse', '--verify', '--quiet', `refs/remotes/origin/${br}`);
+    if (gitLaunchFailed(result)) return null;
+    if (result.status === 0) return br;
   }
   return null;
 }
@@ -71,6 +86,9 @@ export function freshenRepo(repoAbs: string, { timeoutMs = GIT_NET_TIMEOUT_MS, l
         localFailed = true;
       } else if (result.signal) {
         res.warnings.push({ code: 'local-terminated', command, signal: result.signal });
+        localFailed = true;
+      } else if (gitLaunchFailed(result)) {
+        res.warnings.push({ code: 'git-launch', command, detail: gitError(result, undefined, false) });
         localFailed = true;
       }
     }

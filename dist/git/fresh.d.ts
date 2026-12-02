@@ -1,10 +1,15 @@
 import type { SpawnSyncReturns } from 'node:child_process';
 import { type GitAuth } from './process.js';
+type LaunchIssue = {
+    code: 'git-launch';
+    detail: string;
+};
 type Issue = {
     timeoutMs: number;
 } | {
+    code?: never;
     detail: string;
-};
+} | LaunchIssue;
 export type FreshWarning = {
     code: 'not-repo';
     repoAbs: string;
@@ -18,7 +23,9 @@ export type FreshWarning = {
     code: 'local-terminated';
     command: string;
     signal: NodeJS.Signals;
-} | {
+} | (LaunchIssue & {
+    command: string;
+}) | {
     code: 'fetch';
     issue: Issue;
 } | {
@@ -40,6 +47,7 @@ export type FreshWarning = {
     behind: number;
     issue: Issue;
 };
+export declare function gitLaunchFailed(run: SpawnSyncReturns<string>): boolean;
 export interface FreshResult<W = FreshWarning> {
     branch: string | null;
     checkout: string | null;

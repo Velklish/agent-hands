@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import childProcess from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, statSync, utimesSync, writeFileSync } from 'node:fs';
 import { syncBuiltinESMExports } from 'node:module';
 import os from 'node:os';
@@ -9,10 +10,10 @@ import { checkout, command, commit, fixture, git, posix, routeHost, seed, stubGi
 const availableParallelism = os.availableParallelism;
 os.availableParallelism = () => 2;
 syncBuiltinESMExports();
-const { aheadUnknown, countZone, defaultUnknown, localStatus, offDefault, scanZone } = await import('../../dist/git/state.js');
+const { aheadUnknown, countZone, createNavigation, defaultUnknown, localStatus, offDefault, runRepositoryCommand } = await import('agent-hands');
+const { scanZone } = await import('../../dist/git/state.js');
 os.availableParallelism = availableParallelism;
 syncBuiltinESMExports();
-const { runRepositoryCommand } = await import('../../dist/git/navigation.js');
 
 const day = 86_400_000;
 
@@ -204,4 +205,132 @@ test('a local status root probe reports timeout rather than a missing checkout',
   assert.equal(result.readable,false);
   assert.deepEqual(result.issue,{code:'timeout',seconds:5});
   assert.deepEqual(stub.calls().map(call => call.cmd),['rev-parse']);
+});
+
+test('local and zone status distinguish Git launch failure from a missing checkout or ref', async t => {
+  const root = fixture(t);
+  const dir = seed(path.join(root, 'repos/team/project'));
+  const nav = createNavigation({ root, routeHost });
+  assert.deepEqual((await localStatus(root)).issue, { code: 'not-root', dir: root });
+  assert.deepEqual((await nav.scan())[0].aheadIssue, { code: 'missing-ref', ref: 'origin/main' });
+
+  const missingGit = path.join(root, 'unavailable', 'git');
+  const execFile = childProcess.execFile;
+  let fail = args => args.includes('--show-toplevel');
+  t.mock.method(childProcess, 'execFile', (exe, args, ...rest) => execFile(fail(args) ? missingGit : exe, args, ...rest));
+  syncBuiltinESMExports();
+  t.after(() => { t.mock.restoreAll(); syncBuiltinESMExports(); });
+
+  const issue = { code: 'git-launch', detail: `spawn ${missingGit} ENOENT` };
+  assert.deepEqual((await localStatus(dir)).issue, issue);
+  assert.deepEqual((await nav.scan())[0].issue, issue);
+  fail = args => args.includes('status');
+  assert.deepEqual((await localStatus(dir)).issue, issue);
+  assert.deepEqual((await nav.scan())[0].issue, issue);
+  fail = args => args.includes('rev-list');
+  assert.deepEqual((await nav.scan())[0].aheadIssue, { code: 'count', cause: issue });
+});
+
+test('synchronous Git launch errors are reported by local status and do not abort zone scan', async t => {
+  const root = fixture(t);
+  const dir = seed(path.join(root, 'repos/team/project'));
+  seed(path.join(root, 'repos/team/neighbor'));
+  const nav = createNavigation({ root, routeHost });
+  const execFile = childProcess.execFile;
+  let failure = Object.assign(new Error('spawn E2BIG'), { code: 'E2BIG', syscall: 'spawn' });
+  t.mock.method(childProcess, 'execFile', (exe, args, ...rest) => {
+    if (args[1] === dir && args.includes('--show-toplevel')) throw failure;
+    return execFile(exe, args, ...rest);
+  });
+  syncBuiltinESMExports();
+  t.after(() => { t.mock.restoreAll(); syncBuiltinESMExports(); });
+
+  const issue = { code: 'git-launch', detail: 'spawn E2BIG' };
+  const [local, zone] = await Promise.allSettled([localStatus(dir), nav.scan()]);
+  assert.deepEqual([local.status, zone.status], ['fulfilled', 'fulfilled']);
+  assert.equal(local.value.readable, false);
+  assert.deepEqual(local.value.issue, issue);
+  assert.deepEqual(zone.value.map(row => [row.repo, row.readable, row.issue]), [
+    ['team/neighbor', true, null], ['team/project', false, issue],
+  ]);
+
+  failure = Object.assign(new TypeError('Invalid argument'), { code: 'ERR_INVALID_ARG_VALUE' });
+  await assert.rejects(localStatus(dir), error => error === failure);
+  await assert.rejects(nav.scan(), error => error === failure);
+});
+
+test('default lookup launch errors cannot make a zone row clean', async t => {
+  const root = fixture(t);
+  const source = seed(path.join(root, 'source'));
+  const dir = checkout(source, path.join(root, 'repos/team/project'));
+  const nav = createNavigation({ root, routeHost });
+  const missingGit = path.join(root, 'unavailable', 'git');
+  const execFile = childProcess.execFile;
+  const calls = [];
+  let failedRef = 'HEAD';
+  t.mock.method(childProcess, 'execFile', (exe, args, ...rest) => {
+    const ref = args.at(-1);
+    if (ref.startsWith('refs/remotes/origin/')) calls.push(ref);
+    return execFile(ref === `refs/remotes/origin/${failedRef}` ? missingGit : exe, args, ...rest);
+  });
+  syncBuiltinESMExports();
+  t.after(() => { t.mock.restoreAll(); syncBuiltinESMExports(); });
+
+  async function checkUnknownDefault() {
+    const [row] = await nav.scan(['team/project']);
+    assert.equal(row.default, null);
+    assert.deepEqual(row.issue, { code: 'git-launch', detail: `spawn ${missingGit} ENOENT` });
+    assert.deepEqual([row.readable, row.branch, row.ahead], [true, 'main', 0]);
+    const counts = countZone([row]);
+    assert.deepEqual([counts.defaultUnknown, counts.clean], [1, 0]);
+  }
+  await checkUnknownDefault();
+  assert.deepEqual(calls.splice(0), ['refs/remotes/origin/HEAD']);
+
+  git(dir, 'remote', 'set-head', 'origin', '--delete');
+  git(dir, 'update-ref', 'refs/remotes/origin/master', 'HEAD');
+  failedRef = 'main';
+  const [master] = await nav.scan(['team/project']);
+  const masterCalls = calls.splice(0);
+
+  failedRef = 'master';
+  await checkUnknownDefault();
+  assert.deepEqual({ branch: master.default, issue: master.issue, masterCalls, failedMasterCalls: calls }, {
+    branch: 'master', issue: null,
+    masterCalls: ['refs/remotes/origin/HEAD', 'refs/remotes/origin/master'],
+    failedMasterCalls: ['refs/remotes/origin/HEAD', 'refs/remotes/origin/master'],
+  });
+
+  git(dir, 'update-ref', '-d', 'refs/remotes/origin/master');
+  failedRef = 'main';
+  await checkUnknownDefault();
+
+  failedRef = undefined;
+  const [fallback] = await nav.scan(['team/project']);
+  assert.equal(fallback.default, 'main');
+  assert.equal(fallback.issue, null);
+  assert.equal(countZone([fallback]).clean, 1);
+});
+
+test('optional status probe launch errors retain a diagnostic for missing subject and contact', async t => {
+  const root = fixture(t);
+  const dir = checkout(seed(path.join(root, 'source')), path.join(root, 'repos/team/project'));
+  commit(dir, 'local');
+  const linked = path.join(root, 'repos/team/linked');
+  git(dir, 'worktree', 'add', '-qb', 'linked', linked);
+  const missingGit = path.join(root, 'unavailable', 'git');
+  const execFile = childProcess.execFile;
+  t.mock.method(childProcess, 'execFile', (exe, args, ...rest) =>
+    execFile(args[2] === 'log' || args.includes('--git-common-dir') ? missingGit : exe, args, ...rest));
+  syncBuiltinESMExports();
+  t.after(() => { t.mock.restoreAll(); syncBuiltinESMExports(); });
+
+  const issue = { code: 'git-launch', detail: `spawn ${missingGit} ENOENT` };
+  const status = await localStatus(dir);
+  const nav = createNavigation({ root, routeHost });
+  const [row] = await nav.scan(['team/linked']);
+  assert.deepEqual([status.issue, row.issue], [issue, issue]);
+  assert.deepEqual([status.readable, status.ahead, status.subject], [true, 1, null]);
+  assert.equal(row.readable, true);
+  assert.deepEqual(row.contact, { at: null, via: null });
 });

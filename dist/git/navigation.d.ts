@@ -22,6 +22,11 @@ export type NavigationProblem = {
     abs: string;
     signal: NodeJS.Signals;
 } | {
+    code: 'git-launch';
+    abs: string;
+    command: 'rev-parse' | 'config';
+    detail: string;
+} | {
     code: 'enclosing-repo';
     abs: string;
     top: string;
@@ -41,7 +46,9 @@ declare function probeDisk(root: string, target: string, cwd?: string): {
 export declare class OriginError extends NavigationError {
     readonly reason: 'unreadable' | 'ambiguous' | 'missing' | 'mismatch';
     readonly abs: string;
-    constructor(reason: 'unreadable' | 'ambiguous' | 'missing' | 'mismatch', abs: string);
+    constructor(reason: 'unreadable' | 'ambiguous' | 'missing' | 'mismatch', abs: string, problem?: Extract<NavigationProblem, {
+        code: 'git-launch';
+    }>);
 }
 declare function checkOrigin(abs: string, url: string, routeHost: RouteHost, { allowMissing }?: {
     allowMissing?: boolean | undefined;

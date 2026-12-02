@@ -8,6 +8,7 @@
 - Launch the selected Node file from stdin, eval, print, URL, or preload drivers. Preserve runtime option values such as `--conditions` and `--require` and pass the selected path as a literal filename.
 - Check packaged Markdown for missing reference targets and fragments, including continued and quoted definitions. Recognize actual HTML anchors and skip link examples in code.
 - Resolve percent-encoded paths in packaged Markdown links using Node's file URL rules.
+- Report Git process launch failures separately from missing checkouts and origins in repository navigation, freshness and local status.
 
 ## 0.2.0
 

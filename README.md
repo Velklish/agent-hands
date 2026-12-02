@@ -61,6 +61,8 @@ With `{"root":"/absolute/workspace"}` in `repos.json`, run `npx --no-install age
 
 For GitLab API requests, import `gitLabClient` from `agent-hands`. Interrupted response bodies report `network` errors. Complete bodies that fail JSON parsing report `json` errors.
 
+The JavaScript API reports a Git process launch failure with a `git-launch` diagnostic in checkout lookup, freshness results and local status. See [the diagnostic shapes](docs/reference/repository-navigation.md#command-and-transport-interfaces).
+
 The standalone [voice profile tool](profiles/my-voice/README.md) requires Python 3.10 or newer. `bundledAssets.voiceCalibration` locates its skill, template, references and scripts. Supplied samples do not require local history access.
 
 ## Run a selected Node entrypoint

@@ -4,6 +4,9 @@ type CommandIssue = {
 } | {
     code: 'git';
     detail: string;
+} | {
+    code: 'git-launch';
+    detail: string;
 };
 export type StatusIssue = CommandIssue | {
     code: 'not-root';

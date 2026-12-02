@@ -3,6 +3,7 @@ import { execFile } from 'node:child_process';
 import os from 'node:os';
 import path from 'node:path';
 import { GIT_LOCAL_TIMEOUT_MS, GIT_MAX_OUTPUT } from './process.js';
+import { childProcessDenied } from './launch.js';
 import { isCloneDir, listClonedRepos, repoAbsPath } from './layout.js';
 import { DEFAULT_BRANCH_FALLBACK, branchOfOriginRef } from './fresh.js';
 
@@ -14,7 +15,7 @@ const english = {
   unknown: (why: string | null, ref: string, other: string | null) => `Could not count commits ahead: ${why}; could not inspect ${ref}: ${other}`,
 };
 
-type CommandIssue = { code: 'timeout'; seconds: number } | { code: 'git'; detail: string };
+type CommandIssue = { code: 'timeout'; seconds: number } | { code: 'git'; detail: string } | { code: 'git-launch'; detail: string };
 export type StatusIssue = CommandIssue | { code: 'not-root'; dir: string }
   | { code: 'count'; cause: CommandIssue }
   | { code: 'missing-ref'; ref: string }
@@ -23,7 +24,7 @@ export type StatusIssue = CommandIssue | { code: 'not-root'; dir: string }
 function describe(issue: StatusIssue): string {
   switch (issue.code) {
     case 'timeout': return english.timeout(issue.seconds);
-    case 'git': return issue.detail;
+    case 'git': case 'git-launch': return issue.detail;
     case 'not-root': return english.notRoot(issue.dir);
     case 'count': return english.count(describe(issue.cause));
     case 'missing-ref': return english.missing(issue.ref);
@@ -32,6 +33,11 @@ function describe(issue: StatusIssue): string {
 }
 
 type GitResult = { ok: true; out: string } | { ok: false; code: number | null; stderr: string; issue: CommandIssue };
+
+function launchIssue(result: GitResult) {
+  return !result.ok && result.issue.code === 'git-launch' ? result.issue : null;
+}
+
 interface Status { readable: boolean; why: string | null; issue: StatusIssue | null; branch: string | null; detached: boolean;
   upstream: string | null; ahead: number | null; aheadWhy: string | null; aheadIssue: StatusIssue | null; dirty: boolean }
 export interface Contact { at: number | null; via: string | null }
@@ -49,20 +55,28 @@ function parseCount(value: string) {
 
 function git(repoAbs: string, ...args: string[]): Promise<GitResult> {
   return new Promise((resolve) => {
-    execFile('git', ['-C', repoAbs, ...args], {
-      encoding: 'utf8',
-      maxBuffer: GIT_MAX_OUTPUT,
-      timeout: GIT_LOCAL_TIMEOUT_MS,
-      killSignal: 'SIGKILL',
-    }, (err, stdout, stderr) => {
-      const text = (stderr ?? '').trim();
-      if (!err) return resolve({ ok: true, out: stdout.trim() });
-      const issue: CommandIssue = err.killed
-        ? { code: 'timeout', seconds: Math.round(GIT_LOCAL_TIMEOUT_MS / 1000) }
-        : { code: 'git', detail: text.split('\n').filter(Boolean).pop() || err.message };
-      const code = !err.killed && typeof err.code === 'number' ? err.code : null;
-      resolve({ ok: false, code, stderr: text, issue });
-    });
+    try {
+      execFile('git', ['-C', repoAbs, ...args], {
+        encoding: 'utf8',
+        maxBuffer: GIT_MAX_OUTPUT,
+        timeout: GIT_LOCAL_TIMEOUT_MS,
+        killSignal: 'SIGKILL',
+      }, (err, stdout, stderr) => {
+        const text = (stderr ?? '').trim();
+        if (!err) return resolve({ ok: true, out: stdout.trim() });
+        const failure = err.syscall?.startsWith('spawn ') ? 'git-launch' : 'git';
+        const issue: CommandIssue = err.killed
+          ? { code: 'timeout', seconds: Math.round(GIT_LOCAL_TIMEOUT_MS / 1000) }
+          : { code: failure, detail: text.split('\n').filter(Boolean).pop() || err.message };
+        const code = !err.killed && typeof err.code === 'number' ? err.code : null;
+        resolve({ ok: false, code, stderr: text, issue });
+      });
+    } catch (error) {
+      const spawnFailed = error instanceof Error && 'syscall' in error && error.syscall === 'spawn'
+        && 'code' in error && typeof error.code === 'string';
+      if (!spawnFailed && !childProcessDenied(error)) throw error;
+      resolve({ ok: false, code: null, stderr: '', issue: { code: 'git-launch', detail: error.message } });
+    }
   });
 }
 
@@ -138,16 +152,21 @@ function samePath(a: string, b: string) {
 export async function localStatus(dirAbs: string) {
   const top = await git(dirAbs, 'rev-parse', '--path-format=absolute', '--show-toplevel');
   if (!top.ok || !samePath(top.out, dirAbs)) {
-    const issue: StatusIssue = !top.ok && top.issue.code === 'timeout' ? top.issue : { code: 'not-root', dir: dirAbs };
+    const issue: StatusIssue = !top.ok && top.issue.code !== 'git' ? top.issue : { code: 'not-root', dir: dirAbs };
     return { ...parseStatus({ ok: false, issue }), subject: null };
   }
   const s = parseStatus(await git(dirAbs, '--no-optional-locks', 'status', '--porcelain=v2', '--branch'));
   if (!s.readable || !s.ahead) return { ...s, subject: null };
   const head = await git(dirAbs, 'log', '-1', '--format=%s');
+  const issue = launchIssue(head);
+  if (issue) {
+    s.issue = issue;
+    s.why = describe(issue);
+  }
   return { ...s, subject: head.ok ? head.out : null };
 }
 
-function commonGitDir(repoAbs: string) {
+function commonGitDir(repoAbs: string): Promise<GitResult> {
   const dotGit = path.join(repoAbs, '.git');
   try {
     if (statSync(dotGit).isDirectory()) return Promise.resolve({ ok: true, out: dotGit });
@@ -156,6 +175,7 @@ function commonGitDir(repoAbs: string) {
 }
 
 async function whyNotCounted(repoAbs: string, ref: string, count: CommandIssue): Promise<StatusIssue> {
+  if (count.code === 'git-launch') return { code: 'count', cause: count };
   const exists = await git(repoAbs, 'rev-parse', '--verify', '--quiet', `${ref}^{commit}`);
   if (exists.ok) return { code: 'count', cause: count };
   if (exists.code === 1 && !exists.stderr) return { code: 'missing-ref', ref };
@@ -163,12 +183,16 @@ async function whyNotCounted(repoAbs: string, ref: string, count: CommandIssue):
 }
 
 async function defaultOf(repoAbs: string, originHead: GitResult) {
-  if (originHead.ok) return branchOfOriginRef(originHead.out);
-  const asked = await Promise.all(DEFAULT_BRANCH_FALLBACK.map(
-    (br) => git(repoAbs, 'rev-parse', '--verify', '--quiet', `refs/remotes/origin/${br}`),
-  ));
-  const i = asked.findIndex((r) => r.ok);
-  return i === -1 ? null : DEFAULT_BRANCH_FALLBACK[i];
+  if (originHead.ok) return { branch: branchOfOriginRef(originHead.out), issue: null };
+  const headIssue = launchIssue(originHead);
+  if (headIssue) return { branch: null, issue: headIssue };
+  for (const branch of DEFAULT_BRANCH_FALLBACK) {
+    const result = await git(repoAbs, 'rev-parse', '--verify', '--quiet', `refs/remotes/origin/${branch}`);
+    if (result.ok) return { branch, issue: null };
+    const issue = launchIssue(result);
+    if (issue) return { branch: null, issue };
+  }
+  return { branch: null, issue: null };
 }
 
 async function inspect(root: string, repo: string): Promise<ZoneState> {
@@ -195,11 +219,15 @@ async function inspect(root: string, repo: string): Promise<ZoneState> {
     else st.aheadIssue = await whyNotCounted(abs, ref, counted.issue);
     if (st.aheadIssue) st.aheadWhy = describe(st.aheadIssue);
   }
+  const contactIssue = launchIssue(gitDir);
+  const issue = st.issue ?? def.issue ?? contactIssue;
   return {
     repo,
-    default: def,
+    default: def.branch,
     ...st,
-    contact: lastContact(gitDir.ok ? gitDir.out : path.join(abs, '.git')),
+    issue,
+    why: issue && describe(issue),
+    contact: contactIssue ? { at: null, via: null } : lastContact(gitDir.ok ? gitDir.out : path.join(abs, '.git')),
   };
 }
 

@@ -5,7 +5,7 @@ import { appendFileSync, existsSync, mkdirSync, readFileSync, symlinkSync, write
 import path from 'node:path';
 import { test } from 'node:test';
 import { isDiskPath, isUrl, parseUrl, routeUrl, urlAuthority, urlHost, httpsRepoUrl } from '../../dist/git/address.js';
-import { createNavigation, ensureWorkspaceDirs, runRepositoryCommand } from '../../dist/git/navigation.js';
+import { createNavigation, ensureWorkspaceDirs, OriginError, runRepositoryCommand } from 'agent-hands';
 import { discoverRoot } from '../../dist/git/layout.js';
 import { checkout, command, commit, config, fixture, git, posix, routeHost, seed } from './fixture.mjs';
 
@@ -256,6 +256,34 @@ test('fresh reports a timed-out checkout probe for directory and named targets',
     problem: { code: 'git-probe-terminated', abs: dir, signal: 'SIGSEGV' },
   });
   assert.deepEqual(calls, Array.from({ length: 3 }, () => [['-C', dir, 'rev-parse', '--show-toplevel'], 5000]));
+});
+
+test('navigation distinguishes Git launch failure from missing checkout or origin', async t => {
+  const root = fixture(t);
+  const dir = seed(path.join(root, 'repos/team/sub/project'));
+  const nav = createNavigation(options(root));
+  assert.throws(() => nav.verifyCheckoutRoot(root), { problem: { code: 'not-checkout', abs: root, exists: true } });
+  assert.throws(() => nav.verifyOrigin(dir, a), { reason: 'missing' });
+  assert.doesNotThrow(() => nav.verifyOrigin(dir, a, { allowMissing: true }));
+
+  const missingGit = path.join(root, 'unavailable', 'git');
+  const spawnSync = childProcess.spawnSync;
+  t.mock.method(childProcess, 'spawnSync', (_, args, options) => spawnSync(missingGit, args, options));
+  syncBuiltinESMExports();
+  t.after(() => { t.mock.restoreAll(); syncBuiltinESMExports(); });
+
+  const detail = `spawnSync ${missingGit} ENOENT`;
+  const checkout = { problem: { code: 'git-launch', abs: dir, command: 'rev-parse', detail } };
+  assert.throws(() => nav.locateCheckout(dir), checkout);
+  assert.throws(() => nav.verifyCheckoutRoot(dir), checkout);
+  await assert.rejects(nav.fresh(dir), checkout);
+  const origin = { problem: { code: 'git-launch', abs: dir, command: 'config', detail }, reason: 'unreadable' };
+  assert.throws(() => nav.verifyOrigin(dir, a, { allowMissing: true }), error => {
+    assert.ok(error instanceof OriginError);
+    assert.deepEqual({ problem: error.problem, reason: error.reason }, origin);
+    return true;
+  });
+  await assert.rejects(nav.repoPath(a), origin);
 });
 
 test('offline, empty, ambiguous and inconsistent search outcomes are distinct', async (t) => {
