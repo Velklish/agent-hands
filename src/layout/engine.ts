@@ -299,7 +299,7 @@ function collectWriteTools(value: unknown, servers: Record<string, unknown>) {
   });
 }
 
-function destination(root: string, rel: string) {
+export function destination(root: string, rel: string) {
   if (path.posix.isAbsolute(rel) || path.win32.isAbsolute(rel) || rel.split('/').some(s => !s || s === '.' || s === '..' || s.includes('\\'))) {
     throw new Error(`Output escapes the root: ${rel}`);
   }

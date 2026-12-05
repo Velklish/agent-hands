@@ -287,7 +287,7 @@ function collectWriteTools(value, servers) {
         return [...new Set(stringList(entry.write, `Expected write tool names for ${server}`))].map(tool => ({ server, tool }));
     });
 }
-function destination(root, rel) {
+export function destination(root, rel) {
     if (path.posix.isAbsolute(rel) || path.win32.isAbsolute(rel) || rel.split('/').some(s => !s || s === '.' || s === '..' || s.includes('\\'))) {
         throw new Error(`Output escapes the root: ${rel}`);
     }

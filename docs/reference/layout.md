@@ -98,7 +98,10 @@ Choose one previous owner under the caller's transaction lock:
   applies to its MCP paths and reset fields, and the remaining receipt keeps its original shape. Supply any names known
   only from legacy inventory in `unprovenNames`. A present name on that list, an edited owned
   key, or a whole-file claim aborts migration. Missing keys can be forgotten. The returned
-  `remainingClaudeState` retains resource ownership. Refuse concurrent claims in the caller's store.
+  `remainingClaudeState` retains resource ownership. Each retained path must be relative to the
+  root and free of symbolic links in every component. Staging refuses an unsafe path with
+  `invalid-ownership`. If a path becomes unsafe before publication, `assertCurrent()` reports
+  `stale-output`. Refuse concurrent claims in the caller's store.
 
 Call `assertCurrent()` and verify the preimages of both receipts immediately before writing.
 Publish the document changes, the shared receipt and the remaining Claude receipt in one

@@ -378,3 +378,27 @@ test('shared MCP preserves signed zero in foreign JSON by refusing a lossy merge
   const changes=await stageSharedMcpLayout(planSharedMcpLayout({root,servers}),previous);
   assert.deepEqual(JSON.parse(changes.writes[0].content).foreign,{values:[0,-0.5]});
 });
+
+test('shared MCP refuses a linked legacy resource before migration and rechecks it before publication',async t=>{
+  const root=scratch(t), rule=put(root,'input.md','Selected rule');
+  const native=planLayout(input(root,'claude',{rules:[rule],servers:[server('one')]}));
+  const {state}=await applyLayout(native);
+  const document=path.join(root,'.mcp.json'), before=fs.readFileSync(document);
+  const old=JSON.stringify(state), receipt=put(root,'legacy.json',old);
+  const previous={kind:'legacy-claude',state};
+  const plan=planSharedMcpLayout({root,servers:[server('two')]});
+  const changes=await stageSharedMcpLayout(plan,previous);
+  assert.deepEqual(changes.writes.map(write=>write.path),['.mcp.json']);
+  changes.assertCurrent();
+
+  const resource=path.join(root,'.agents/rules/claude');
+  const saved=path.join(root,'saved-rules');
+  fs.renameSync(resource,saved);
+  fs.symlinkSync(saved,resource,'junction');
+  await assert.rejects(stageSharedMcpLayout(plan,previous),sharedFailure('invalid-ownership'));
+  assert.throws(changes.assertCurrent,sharedFailure('stale-output'));
+  assert.deepEqual(fs.readFileSync(document),before);
+  assert.equal(bytes(receipt),old);
+  assert.deepEqual(state,JSON.parse(old));
+  assert.equal(bytes(path.join(resource,'0001.md')),'Selected rule');
+});

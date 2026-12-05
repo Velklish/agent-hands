@@ -1,6 +1,6 @@
 import path from 'node:path';
 import { closeSync, constants, fstatSync, lstatSync, openSync, readFileSync, realpathSync } from 'node:fs';
-import { prepareJsonServer, prepareServers, readHashes, readLayoutState } from './engine.js';
+import { destination, prepareJsonServer, prepareServers, readHashes, readLayoutState } from './engine.js';
 import { mergeMcpServers, object, sameServerConfig, serverHash } from './mcp.js';
 import { readMcpPolicy } from './mcp-policy.js';
 import { fields, stringList } from './stdio.js';
@@ -95,9 +95,6 @@ function ownership(root, previous) {
             if (Object.keys(state.files).some(file => path.resolve(root, file.replaceAll('\\', '/')).toLowerCase() === path.resolve(root, output).toLowerCase())) {
                 return fail('ownership-conflict', 'legacy receipt claims the whole MCP document');
             }
-            if (Object.keys(state.files).some(file => path.isAbsolute(file) || path.win32.isAbsolute(file))) {
-                return fail('invalid-ownership', 'expected relative layout ownership paths');
-            }
             const keys = state.serverKeys?.[output] ?? {};
             const created = state.createdMcp?.includes(output) ?? false;
             const unproven = raw.unprovenNames === undefined ? [] : stringList(raw.unprovenNames, 'invalid unproven names');
@@ -159,7 +156,7 @@ export async function stageSharedMcpLayout(plan, previous) {
     if (!application)
         return fail('invalid-document', 'expected a shared MCP plan');
     const { inputRoot, servers, policy, before } = application;
-    const assertCurrent = () => {
+    const assertDocumentCurrent = () => {
         try {
             if (physicalRoot(inputRoot) !== plan.root)
                 throw new TypeError();
@@ -170,8 +167,19 @@ export async function stageSharedMcpLayout(plan, previous) {
         catch { /* A missing root or a changed file type invalidates the plan. */ }
         fail('stale-output', 'MCP document changed since planning');
     };
-    assertCurrent();
+    assertDocumentCurrent();
     const prior = ownership(plan.root, previous);
+    const legacyPaths = Object.keys(prior.remainingClaudeState?.files ?? {});
+    const assertLegacyPaths = (code) => {
+        try {
+            for (const rel of legacyPaths)
+                destination(plan.root, rel);
+        }
+        catch {
+            fail(code, 'unsafe legacy ownership path');
+        }
+    };
+    assertLegacyPaths('invalid-ownership');
     const doc = document(before.bytes);
     const old = (doc.mcpServers ?? {});
     for (const name of prior.unproven) {
@@ -200,7 +208,11 @@ export async function stageSharedMcpLayout(plan, previous) {
         created: !remove && (before.bytes ? prior.created : !!write) };
     return {
         writes: write ? [{ path: output, content: JSON.stringify(merged.document, null, 2) + '\n', secure: true }] : [],
-        removes: remove ? [output] : [], state, diagnostics, assertCurrent,
+        removes: remove ? [output] : [], state, diagnostics,
+        assertCurrent() {
+            assertDocumentCurrent();
+            assertLegacyPaths('stale-output');
+        },
         ...(prior.remainingClaudeState && { remainingClaudeState: prior.remainingClaudeState }),
     };
 }

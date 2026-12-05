@@ -117,6 +117,7 @@ export declare function prepareServers(input: Record<string, unknown>, policy: L
 export declare function prepareJsonServer(raw: Record<string, unknown>): {
     [k: string]: unknown;
 };
+export declare function destination(root: string, rel: string): string;
 export declare function readHashes(value: unknown): {
     [k: string]: string;
 };
