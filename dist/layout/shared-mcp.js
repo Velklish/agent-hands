@@ -1,5 +1,5 @@
 import path from 'node:path';
-import { closeSync, constants, fstatSync, lstatSync, openSync, readFileSync } from 'node:fs';
+import { closeSync, constants, fstatSync, lstatSync, openSync, readFileSync, realpathSync } from 'node:fs';
 import { prepareJsonServer, prepareServers, readHashes, readLayoutState } from './engine.js';
 import { mergeMcpServers, object, sameServerConfig, serverHash } from './mcp.js';
 import { readMcpPolicy } from './mcp-policy.js';
@@ -50,18 +50,27 @@ function snapshot(root) {
     }
 }
 const plans = new WeakMap();
+function physicalRoot(inputRoot) {
+    if (!lstatSync(inputRoot).isDirectory())
+        throw new TypeError('Expected a regular workspace root');
+    return realpathSync.native(inputRoot);
+}
 export function planSharedMcpLayout(input) {
     try {
         const raw = fields(input, 'shared MCP layout', ['root', 'servers', 'env', 'mcp']);
-        const { root } = raw;
-        if (typeof root !== 'string' || !path.isAbsolute(root))
+        if (typeof raw.root !== 'string' || !path.isAbsolute(raw.root))
             throw new TypeError();
+        // A parent component may resolve differently on disk and in a caller's path.join().
+        if (raw.root.split(process.platform === 'win32' ? /[\\/]/ : '/').includes('..'))
+            throw new TypeError();
+        const inputRoot = path.resolve(raw.root);
+        const root = physicalRoot(inputRoot);
         const policy = readMcpPolicy(raw.mcp === undefined ? undefined : fields(raw.mcp, 'shared MCP policy', ['placeholders', 'compatibility', 'unowned', 'removeEmpty', 'emitEmpty']));
         if (policy.unowned === 'adopt-identical')
             throw new TypeError();
         const { resolved } = prepareServers(raw, policy, prepareJsonServer);
         const plan = Object.freeze({ [sharedMcpPlanBrand]: true, root });
-        plans.set(plan, { servers: resolved, policy, before: snapshot(root) });
+        plans.set(plan, { inputRoot, servers: resolved, policy, before: snapshot(root) });
         return plan;
     }
     catch {
@@ -81,8 +90,13 @@ function ownership(root, previous) {
             const state = readLayoutState(raw.state);
             if (state.target !== undefined && state.target !== 'claude')
                 return fail('ownership-conflict', 'receipt belongs to another harness');
+            if (state.target === undefined)
+                readLayoutState({ ...state, target: 'claude' });
             if (Object.keys(state.files).some(file => path.resolve(root, file.replaceAll('\\', '/')).toLowerCase() === path.resolve(root, output).toLowerCase())) {
                 return fail('ownership-conflict', 'legacy receipt claims the whole MCP document');
+            }
+            if (Object.keys(state.files).some(file => path.isAbsolute(file) || path.win32.isAbsolute(file))) {
+                return fail('invalid-ownership', 'expected relative layout ownership paths');
             }
             const keys = state.serverKeys?.[output] ?? {};
             const created = state.createdMcp?.includes(output) ?? false;
@@ -123,7 +137,7 @@ function document(bytes) {
         const value = JSON.parse(text, (_key, entry, context) => {
             if (object(entry))
                 members += Object.keys(entry).length;
-            if (typeof entry === 'number' && (!Number.isFinite(entry) || (context?.source !== undefined &&
+            if (typeof entry === 'number' && (!Number.isFinite(entry) || Object.is(entry, -0) || (context?.source !== undefined &&
                 decimal(context.source) !== decimal(String(entry)))))
                 throw new TypeError();
             return entry;
@@ -144,9 +158,11 @@ export async function stageSharedMcpLayout(plan, previous) {
     const application = plans.get(plan);
     if (!application)
         return fail('invalid-document', 'expected a shared MCP plan');
-    const { servers, policy, before } = application;
+    const { inputRoot, servers, policy, before } = application;
     const assertCurrent = () => {
         try {
+            if (physicalRoot(inputRoot) !== plan.root)
+                throw new TypeError();
             const now = snapshot(plan.root);
             if (now.identity === before.identity && (before.bytes ? now.bytes?.equals(before.bytes) : !now.bytes))
                 return;

@@ -79,6 +79,10 @@ value to reconcile idempotently.
 a harness. The caller selects the servers allowed for its readers and supplies one combined list.
 `stageSharedMcpLayout(plan, previous)` returns secure writes, removes, diagnostics and the next
 receipt. It merges individual `mcpServers` keys. Other servers and document fields stay in place.
+Use an absolute directory without `..` components. Stage every relative write and removal under
+the physical directory in `plan.root`. The guard also checks that the supplied directory still
+resolves there. A document containing a value that would change on serialization, including
+negative zero, refuses staging with `invalid-document`.
 `placeholders`, `compatibility`, `emitEmpty` and `removeEmpty` apply to this document.
 A foreign name refuses the operation by default. Set `unowned: 'preserve'` to leave the existing
 entry under its original ownership and receive a `foreign-server` diagnostic.
@@ -90,7 +94,8 @@ Choose one previous owner under the caller's transaction lock:
   are `version: 1`, `target: 'shared-mcp'`, `serverKeys` (canonical SHA-256 per name), and
   `created` (the writer created the file). Identical contents alone confer no ownership.
 - To switch from v0.3.0, disable its Claude MCP writer first. Pass `{kind:'legacy-claude', state}`.
-  For a receipt without a target, confirm its Claude provenance first. Supply any names known
+  For a receipt without a target, confirm its Claude provenance first. The same Claude validation
+  applies to its MCP paths and reset fields, and the remaining receipt keeps its original shape. Supply any names known
   only from legacy inventory in `unprovenNames`. A present name on that list, an edited owned
   key, or a whole-file claim aborts migration. Missing keys can be forgotten. The returned
   `remainingClaudeState` retains resource ownership. Refuse concurrent claims in the caller's store.

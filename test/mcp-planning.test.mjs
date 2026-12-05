@@ -308,3 +308,73 @@ test('caller rolls back the first shared MCP write before publishing either rece
   assert.equal(bytes(old),JSON.stringify(legacy.state));
   assert.equal(fs.existsSync(shared),false);
 });
+
+test('shared MCP rejects parent segments before staging',t=>{
+  const root=scratch(t), child=path.join(root,'child');
+  fs.mkdirSync(child);
+  const original='{"option":true}';
+  const file=put(root,'.mcp.json',original);
+  for (const suffix of ['..', '../.', '../child']) {
+    assert.throws(()=>planSharedMcpLayout({root:child+path.sep+suffix,servers:[]}),sharedFailure('invalid-document'));
+  }
+  const dotted=path.join(root,'child..example');
+  fs.mkdirSync(dotted);
+  assert.equal(planSharedMcpLayout({root:dotted,servers:[]}).root,fs.realpathSync.native(dotted));
+  assert.equal(bytes(file),original);
+});
+
+test('shared MCP publishes relative to the physical root and rechecks the supplied directory',async t=>{
+  const dir=scratch(t), alias=path.join(dir,'alias'), parent=path.join(dir,'parent');
+  const workspace=path.join(parent,'project');
+  fs.mkdirSync(workspace,{recursive:true});
+  fs.symlinkSync(parent,alias,'junction');
+  const plan=planSharedMcpLayout({root:path.join(alias,'project'),servers:[server('one')]});
+  assert.equal(plan.root,fs.realpathSync.native(workspace));
+  const changes=await stageSharedMcpLayout(plan,{kind:'empty'});
+  assert.deepEqual(changes.writes.map(write=>write.path),['.mcp.json']);
+  changes.assertCurrent();
+  fs.writeFileSync(path.join(plan.root,changes.writes[0].path),changes.writes[0].content,{mode:0o600});
+  assert.deepEqual(JSON.parse(bytes(path.join(workspace,'.mcp.json'))),{mcpServers:{one:{command:'node'}}});
+  const repeat=await stageSharedMcpLayout(planSharedMcpLayout({root:path.join(alias,'project'),servers:[server('one')]}),
+    {kind:'current',state:changes.state});
+  assert.deepEqual(repeat.writes,[]);
+  fs.renameSync(alias,path.join(dir,'old-alias'));
+  assert.throws(repeat.assertCurrent,sharedFailure('stale-output'));
+});
+
+test('shared MCP validates targetless receipts as Claude and preserves their original shape',async t=>{
+  const root=scratch(t), rel='.mcp.json', file=put(root,rel,'{"mcpServers":{"one":{"command":"node"}}}');
+  const servers=[server('one')], native=planLayout(input(root,'claude',{scope:'mcp',servers}));
+  const keys={[rel]:native.mcpFingerprints.current};
+  const files={'.claude/skills/sample/SKILL.md':'0'.repeat(64)};
+  const plan=planSharedMcpLayout({root,servers});
+  for (const foreign of [{serverKeys:{...keys,'opencode.json':{}}},{serverKeys:{...keys,'.cursor/mcp.json':{}}},
+    {serverKeys:keys,agentResets:['demo']},{serverKeys:keys,files:{[path.join(root,'sample')]:keys[rel].one}}]) {
+    const state={files,...foreign}, original=structuredClone(state), before=bytes(file);
+    await assert.rejects(stageSharedMcpLayout(plan,{kind:'legacy-claude',state}),sharedFailure('invalid-ownership'));
+    assert.equal(bytes(file),before);
+    assert.deepEqual(state,original);
+  }
+  const state={files,serverKeys:keys};
+  const migrated=await stageSharedMcpLayout(plan,{kind:'legacy-claude',state});
+  assert.deepEqual(migrated.writes,[]);
+  assert.deepEqual(migrated.state.serverKeys,keys[rel]);
+  assert.deepEqual(migrated.remainingClaudeState,{files,serverKeys:{}});
+  await applyLayout(planLayout(input(root,'claude',{scope:'mcp'})),migrated.remainingClaudeState,{stage:changes=>{
+    assert.deepEqual([changes.writes,changes.removes],[[],[]]);
+    assert.deepEqual(changes.state.files,files);
+  }});
+});
+
+test('shared MCP preserves signed zero in foreign JSON by refusing a lossy merge',async t=>{
+  const root=scratch(t), servers=[server('one')], previous={kind:'empty'};
+  for (const token of ['-0','-0.00','-0e5']) {
+    const before='{"foreign":{"values":['+token+']}}', file=put(root,'.mcp.json',before);
+    assert.ok(Object.is(JSON.parse(before).foreign.values[0],-0));
+    await assert.rejects(stageSharedMcpLayout(planSharedMcpLayout({root,servers}),previous),sharedFailure('invalid-document'));
+    assert.equal(bytes(file),before);
+  }
+  put(root,'.mcp.json','{"foreign":{"values":[0,-0.5]}}');
+  const changes=await stageSharedMcpLayout(planSharedMcpLayout({root,servers}),previous);
+  assert.deepEqual(JSON.parse(changes.writes[0].content).foreign,{values:[0,-0.5]});
+});
