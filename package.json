@@ -21,6 +21,7 @@
   },
   "devDependencies": {
     "acorn": "8.15.0",
+    "ajv": "8.20.0",
     "backslop": "https://codeload.github.com/Velklish/backslop/tar.gz/refs/tags/v1.0.0",
     "mdast-util-from-markdown": "2.1.0",
     "mdast-util-gfm-footnote": "2.1.0",

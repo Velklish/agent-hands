@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import {spawn} from 'node:child_process';
+import {execFileSync, spawn} from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import test from 'node:test';
@@ -172,6 +172,9 @@ test('the shared MCP fixture answers ping and is named by three separate inputs'
   assert.equal(lines.find(message => message.id === 1).result.protocolVersion, marker.protocolVersion);
   assert.equal(lines.find(message => message.id === 2).result.tools[0].name, marker.tool);
   assert.equal(lines.find(message => message.id === 3).result.content[0].text, marker.result);
+  assert.equal(marker.path, 'test/adapters/opencode/fixtures/ah-pb-fixture.mjs');
+  assert.equal(marker.revision, '0c6d71a204876a67b1ff24e7f0613c6bc9d15f24');
+  assert.equal(execFileSync('git', ['hash-object', fixture], {encoding:'utf8'}).trim(), marker.blob);
   const root = scratch(t);
   const plan = planLayout(input(root,'opencode',{servers:[{name:marker.name, definition:{command:process.execPath, args:[fixture], tool_timeout_sec:1.5}}]}));
   await applyLayout(plan);
@@ -181,12 +184,18 @@ test('the shared MCP fixture answers ping and is named by three separate inputs'
   assert.deepEqual(native.command, [process.execPath, fixture]);
   const runtimePath = path.join(root, 'runtime.json');
   fs.writeFileSync(runtimePath, `${JSON.stringify({$schema:project.$schema, mcp:{servers:{[marker.name]:native}}})}\n`);
-  const overlay = JSON.stringify({mcp:{servers:{[marker.name]:native}}});
+  const env = {
+    OPENCODE_CONFIG: runtimePath,
+    OPENCODE_CONFIG_CONTENT: JSON.stringify({mcp:{servers:{[marker.name]:native}}}),
+  };
   assert.equal(marker.entries.OPENCODE_CONFIG, 'path');
   assert.equal(marker.entries.OPENCODE_CONFIG_CONTENT, 'json');
-  assert.notEqual(projectPath, runtimePath);
+  assert.equal(path.isAbsolute(env.OPENCODE_CONFIG), true);
+  assert.equal(fs.existsSync(env.OPENCODE_CONFIG), true);
+  assert.notEqual(projectPath, env.OPENCODE_CONFIG);
   assert.equal(path.basename(projectPath), 'opencode.json');
-  assert.deepEqual(JSON.parse(fs.readFileSync(runtimePath, 'utf8')).mcp.servers[marker.name].command, native.command);
-  assert.deepEqual(JSON.parse(overlay).mcp.servers[marker.name].command, native.command);
-  assert.equal(overlay.startsWith('{'), true);
+  assert.deepEqual(JSON.parse(fs.readFileSync(env.OPENCODE_CONFIG, 'utf8')).mcp.servers[marker.name].command, native.command);
+  assert.equal(env.OPENCODE_CONFIG_CONTENT.startsWith('{'), true);
+  assert.equal(fs.existsSync(env.OPENCODE_CONFIG_CONTENT), false);
+  assert.deepEqual(JSON.parse(env.OPENCODE_CONFIG_CONTENT).mcp.servers[marker.name], native);
 });
