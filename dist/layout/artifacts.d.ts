@@ -26,11 +26,17 @@ export type LayoutArtifactVerification = {
     assertCurrent(): void;
 } | VerificationConflict;
 export type LayoutArtifactRejection = 'broken-link' | 'outside-store' | 'not-directory' | 'foreign-files' | 'modified-artifact' | 'foreign-artifact-files';
+export interface LayoutArtifactStoreIdentity {
+    readonly path: string;
+    readonly dev: string;
+    readonly ino: string;
+}
 export interface LayoutArtifactStore {
     root: string;
     artifacts: string;
     renderer: unknown;
     nestedLinks?: ReadonlySet<string>;
+    trustedArtifacts: LayoutArtifactStoreIdentity;
     reject?: (reason: LayoutArtifactRejection, location: string, files?: string[]) => never;
 }
 export interface ArtifactLayout extends Artifacts {

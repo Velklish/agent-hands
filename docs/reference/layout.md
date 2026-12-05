@@ -142,8 +142,19 @@ The shared parser suite covers invalid skill frontmatter. The layout suite check
 
 ### Shared artifact snapshots
 
-Create a layout with `artifactLayout(groups, { root, artifacts, renderer })`. Each call
-selects the entries for its group. Pass `writer.staged` or entries with a checkout-relative
+Create a layout with `artifactLayout(groups, { root, artifacts, renderer, trustedArtifacts })`.
+The caller provisions or confirms the artifact store before calling the layout and supplies
+its previously established `LayoutArtifactStoreIdentity` as `trustedArtifacts`. Its
+`path` is the canonical absolute path of the physical directory. Its `dev` and `ino`
+are the exact decimal strings from that directory's bigint stat. Keep the proof in
+caller-controlled state and pass it back on later operations, including after a restart.
+Establish it from a trusted checkout or store setup. Resolving the current configured
+path during verification cannot establish its provenance. An alias is accepted when
+it still resolves to the same confirmed path and directory identity. A mismatch refuses
+the operation before inspecting snapshot contents or staging output. `root` supplies
+the legacy checkout store and can be separate from `artifacts`.
+
+Each call selects the entries for its group. Pass `writer.staged` or entries with a checkout-relative
 `rel`, a `buf` (Buffer or string), its SHA-256 `newHash`, and an optional `mode`.
 `identify(group, entries)` checks the selected entries and returns their `digest` and
 `target` without creating directories. An empty selection returns `null`. An unknown group
@@ -169,18 +180,24 @@ if they have changed. The caller chooses which previously confirmed snapshots to
 
 A `conflict` carries a stable code. Use `address-mismatch` for another address in the
 store, `outside-store` for an external address or store substitution, `broken-link` for
-a dangling link, and `not-directory` when the expected store or snapshot is another type.
+a dangling snapshot link, and `not-directory` when a snapshot is another type.
 `modified-artifact` covers changed bytes, execute bits, or replaced entries.
 `foreign-artifact-files` covers additional files or directories. `unreadable` reports
 a failed filesystem read and `unverifiable-identity` reports an uncomputable or unstable
 identity. Pass `nestedLinks` for the supported links in the previous checkout layout.
-The published snapshot verifier requires physical directories and regular, singly linked
-files at the expected address. The common directory shared by `root` and the parent
-of `artifacts` anchors the store. Every component from that directory to `artifacts`
-must be a physical directory once present.
+The published snapshot verifier requires a physical snapshot directory and regular,
+singly linked files at the expected address.
 
 `prepare(group, entries)` publishes or reuses the same address and returns its path.
-Publication seals the new snapshot. Reuse preserves the existing files and modes.
+Publication seals the new snapshot and installs it atomically without replacing an
+occupied address. If another publisher occupies it, the layout verifies that snapshot
+and reuses it if complete. It preserves any incomplete or conflicting snapshot.
+Reuse preserves the existing files and modes.
+New publication currently supports macOS arm64 with Node's experimental `node:ffi`
+available and a filesystem supporting `renameatx_np` with `RENAME_EXCL`. A runtime
+without the primitive refuses before staging. A filesystem that refuses the exclusive
+operation leaves the address untouched. Existing snapshots remain readable and reusable
+on runtimes without exclusive publication support.
 The workspace alias switches during `apply`, through the layout's `commit`, which
 checks each target again immediately before its binding changes. An incomplete
 snapshot is preserved. The optional

@@ -141,7 +141,7 @@ const repository:Promise<RepositoryResolution>=nav.resolve('example',{allowGroup
 const hooks:WorkspaceHookBatch={root:input.root,accountHome:'/home',stateLocation:'agents',selections:[{target:'codex',enabled:true,hooks:[]},{target:'cursor',enabled:true,hooks:[]}]};
 const preview:WorkspaceHookResult=planWorkspaceHooks(hooks);void preview;
 const registrations = prepareWorkspaceHooks(hooks).registrations.map(row => row.action);void registrations;
-const artifacts=artifactLayout(['output'],{root:'/store',artifacts:'/store/bundles',renderer:1});
+const artifacts=artifactLayout(['output'],{root:'/store',artifacts:'/store/bundles',renderer:1, trustedArtifacts:{path:'/store/bundles',dev:'1',ino:'2'}});
 const writer=createOutputWriter(input.root,{files:{}},{artifacts});
 const mutations:OutputMutations={write(){},remove(){},bind(){}};
 writer.apply(undefined,undefined,mutations);collectSubagents([]);

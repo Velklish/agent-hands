@@ -3,6 +3,7 @@
 ## Unreleased
 
 - Compute shared snapshot addresses and verify published contents through the package root, preserving v0.3.0 addresses.
+- Require the caller's confirmed physical artifact store and publish new snapshots by exclusive rename on supported runtimes.
 
 ## 0.3.0
 

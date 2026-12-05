@@ -7,9 +7,12 @@ import { artifactLayout, type ArtifactLayout, type LayoutArtifactEntry, type Lay
 
 const artifactStore: LayoutArtifactStore = {
   root: '/example', artifacts: '/example/artifacts', renderer: '1',
+  trustedArtifacts: { path: '/example/artifacts', dev: '1', ino: '2' },
   reject(reason: LayoutArtifactRejection) { throw new Error(reason); },
 };
 const artifacts: ArtifactLayout = artifactLayout(['example'], artifactStore);
+// @ts-expect-error The consumer must pass its previously confirmed physical artifact directory.
+artifactLayout(['example'], { root: '/example', artifacts: '/example/artifacts', renderer: '1' });
 const writerArtifacts: OutputArtifacts = artifacts;
 void writerArtifacts;
 const plannedEntries = (staged: readonly StagedOutput[]) => {

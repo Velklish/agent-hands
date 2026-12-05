@@ -6,7 +6,7 @@ export type { OutputWriter, OutputWriterOptions, OutputMutations, CopyEntry, Sta
   Artifacts as OutputArtifacts, ArtifactChange as ArtifactOutput, Change as OutputChange, WriterMessages } from './layout/writer.js';
 export { artifactGroup, artifactLayout } from './layout/artifacts.js';
 export type { ArtifactLayout, LayoutArtifactEntry, LayoutArtifactIdentity, LayoutArtifactRejection,
-  LayoutArtifactStore, LayoutArtifactVerification } from './layout/artifacts.js';
+  LayoutArtifactStore, LayoutArtifactStoreIdentity, LayoutArtifactVerification } from './layout/artifacts.js';
 export { collectSkills, collectSharedDirs, parseFrontmatter, SHARED_DIR } from './layout/skills.js';
 export type { Skill, SkillConflict, SkillSource } from './layout/skills.js';
 export { collectSubagents, parseAgentYaml } from './layout/subagents.js';
