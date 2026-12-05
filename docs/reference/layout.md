@@ -29,7 +29,27 @@ names each skipped resource without opening it. A selected skill still needs a r
 | Codex | `.codex/skills/`, `.codex/agents/` | `.codex/config.toml`, whole file; refuses a foreign file |
 | OpenCode | `.opencode/skills/`, `.opencode/agents/` | `opencode.json`, owned server keys |
 
-The adapter for the selected target renders its own format. Adapter renderers are internal.
+### Adapter registry
+
+`layoutAdapterRegistry.list()` returns the built-in descriptors. `get(target)` returns one descriptor
+or `undefined`. Both calls read immutable metadata without loading renderers or starting clients.
+Each descriptor declares the resource paths, agent extension, MCP capabilities and optional
+command hook capabilities. The standard CLI uses this registry.
+
+Use `createLayoutAdapterRegistry([{ descriptor, load }])` to add targets in a JavaScript or TypeScript
+caller. Supply the returned registry to `planLayout(input, registry)`, `parseLayout(value, registry)`
+and `readLayoutState(value, registry)`. The plan retains its registry for `applyLayout`. The built-in
+targets remain available in the extended registry. Local registrations cover layout only.
+
+`load()` supplies the agent and MCP renderers and, when declared, the inherited agent reset renderer.
+`renderMcp` returns the advertised config path and supplies a per-key document for key merging.
+Duplicate and reserved IDs, including `shared-mcp`, are refused with `TypeError`. Planning also refuses
+unknown targets, unsupported requested capabilities or a renderer that disagrees with its descriptor.
+If the selected implementation is missing, planning reports the module loading error. The caller can
+still list descriptors and decode receipts without that implementation.
+
+### Rules
+
 Rules are copied in order to
 `.agents/rules/<target>/0001.md`, `.agents/rules/<target>/0002.md`, and so on. Select these files
 explicitly in the session; applying a layout does not instruct a running agent to read them.
@@ -129,8 +149,12 @@ does not read or write a state file. Matching output bytes do not prove ownershi
 file or key conflicts, or if an owned output changed since the previous application, the library
 refuses the conflicting change. Apply an empty selection with its previous state to retire that
 delivery. Files and ownership records from other targets are not part of that operation.
-`readLayoutState` rejects unknown per-key MCP ownership paths and paths belonging to a different
-target. Codex owns its whole configuration file and has no per-key MCP ownership.
+`readLayoutState` uses descriptors to reject unknown target IDs, unknown per-key MCP paths and
+per-key paths belonging to another target. The Claude descriptor accepts the historical `.mcp.json`
+path. Codex owns its whole configuration file. A receipt with a target can contain `agentResets`
+only if its descriptor declares that capability. The JSON fields are unchanged. For an older
+receipt without a target, the reader still accepts known per-key paths. Applying it checks the
+paths being written or pruned against the selected adapter.
 
 On POSIX systems copied resources mirror the source's executable status. A change of executable
 status counts as an update even when the bytes are unchanged. If a permission change fails,

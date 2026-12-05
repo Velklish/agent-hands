@@ -1,14 +1,4 @@
 import { LayoutMcpError } from './mcp-policy.js';
-const targets = ['claude', 'cursor', 'codex', 'opencode'];
-export const isTarget = (value) => targets.some(target => target === value);
-// These document paths are also wire identifiers in persisted per-key ownership state.
-export const mergedMcpPath = Object.freeze({
-    claude: '.mcp.json', cursor: '.cursor/mcp.json', opencode: 'opencode.json',
-});
-export function isMergedMcpPath(rel, target) {
-    return target === undefined ? Object.values(mergedMcpPath).some(path => path === rel)
-        : target in mergedMcpPath && mergedMcpPath[target] === rel;
-}
 export function reportMcpIssues(context, issues) {
     for (const { name, keys } of issues.dropped)
         context.report({ code: 'unsupported-fields', server: name, keys }, `${name}: unsupported fields ${keys.join(', ')}`);

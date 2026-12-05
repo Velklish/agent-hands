@@ -1,5 +1,6 @@
+import { descriptor } from './descriptor.js';
 import { type AgentDefinition, readOnlyAgent, yamlValue } from '../../subagents.js';
-import { mergedMcpPath, type LayoutAdapter, reportMcpIssues } from '../../adapter.js';
+import { type LayoutAdapterRenderer, reportMcpIssues } from '../../adapter.js';
 import { object, serverHash } from '../../mcp.js';
 import { renderOpencodeConfig } from './config.js';
 
@@ -23,11 +24,9 @@ function transpileOpencode(a: AgentDefinition) {
   return fm.join('\n');
 }
 
-const target = 'opencode';
-const path = mergedMcpPath.opencode;
-export const adapter: LayoutAdapter = {
-  target, skillsDir: '.opencode/skills', agentsDir: '.opencode/agents', ext: 'md',
-  renderAgent: transpileOpencode, configPath: path, reportsInvalidTimeout: true,
+const {configPath: path} = descriptor;
+export const adapter: LayoutAdapterRenderer = {
+  renderAgent: transpileOpencode,
   agentResets(names) {
     const entry = {disabled:true};
     return {path:'.opencode/opencode.json', key:'agents', entry, servers:Object.fromEntries(names.map(name=>[name,entry]))};

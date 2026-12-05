@@ -1,4 +1,5 @@
-import { type Target } from '../layout/adapter.js';
+import type { LayoutTarget } from '../layout/adapter.js';
+import type { HookTarget as CommandTarget } from './hook-plan.js';
 import { type WorkspaceParticipant } from './hook-operation.js';
 import type { WorkspaceHookDiagnostic, WorkspacePreferences, WorkspaceRegistration, WorkspaceRegistrationPlan, WorkspaceRegistrationOutcome, WorkspaceRegistrationInspection, WorkspaceRegistrationStatus, WorkspaceHookStateLocation, WorkspaceHookStateScope } from './options.js';
 export interface WorkspaceHook {
@@ -9,7 +10,7 @@ export interface WorkspaceHook {
     timeout?: number;
 }
 export interface WorkspaceHookScope extends WorkspaceHookStateScope {
-    target: Target;
+    target: LayoutTarget;
 }
 export interface WorkspaceHookInput extends WorkspaceHookScope {
     enabled: boolean;
@@ -34,7 +35,6 @@ export interface WorkspaceHookBatch extends WorkspaceHookStateScope {
     selections: readonly Omit<WorkspaceHookInput, keyof WorkspaceHookStateScope>[];
     accountHome?: string;
 }
-type CommandTarget = Exclude<Target, 'opencode'>;
 declare const registrationParts: readonly ["marketplaces", "installations", "localSettings", "accountSettings", "registration"];
 type EvidencePart = 'document' | 'ownership' | 'preferences' | typeof registrationParts[number];
 export interface WorkspaceHookEvidence {
@@ -67,7 +67,7 @@ export interface WorkspaceHookReconciliation {
     };
 }
 export interface WorkspaceHookBatchScope extends WorkspaceHookStateScope {
-    targets: readonly Target[];
+    targets: readonly LayoutTarget[];
     accountHome?: string;
     reconcile?: WorkspaceHookReconciliation;
 }
@@ -113,7 +113,7 @@ export type PendingWorkspaceHooks = {
 } | {
     pending: true;
     registration: boolean;
-    targets: Target[];
+    targets: LayoutTarget[];
     accountScoped?: true;
     reconciliation?: WorkspaceHookReconciliationEvidence;
 };

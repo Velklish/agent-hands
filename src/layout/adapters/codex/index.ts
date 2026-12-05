@@ -1,5 +1,6 @@
+import { descriptor } from './descriptor.js';
 import { type AgentDefinition, readOnlyAgent } from '../../subagents.js';
-import { type LayoutAdapter, reportMcpIssues } from '../../adapter.js';
+import { type LayoutAdapterRenderer, reportMcpIssues } from '../../adapter.js';
 import { object } from '../../mcp.js';
 import { codexTransportConflicts, renderCodexConfig } from './config.js';
 import { codexServerTransports, readCodexTransportSource, type CodexTransport } from './transports.js';
@@ -15,11 +16,9 @@ function transpileCodex(a: AgentDefinition) {
 }
 
 
-const target = 'codex';
-const path = '.codex/config.toml';
-export const adapter: LayoutAdapter = {
-  target, skillsDir: '.codex/skills', agentsDir: '.codex/agents', ext: 'toml',
-  renderAgent: transpileCodex, configPath: path, acceptsMcpReference: true,
+const {configPath: path} = descriptor;
+export const adapter: LayoutAdapterRenderer = {
+  renderAgent: transpileCodex,
   renderMcp(servers, context) {
     const usable = Object.fromEntries(Object.entries(servers).filter(([name, definition]) => {
       if (!object(definition) || definition.type !== 'sse') return true;

@@ -1,4 +1,4 @@
-import type { Target } from './adapter.js';
+import type { LayoutTarget } from './adapter.js';
 import { fields, stringList } from './stdio.js';
 
 export interface LayoutMcpPolicy {
@@ -13,10 +13,10 @@ export interface LayoutMcpPolicy {
   transportReference?: string;
 }
 
-export type LayoutDiagnostic = {
+export type LayoutDiagnostic<T extends string = LayoutTarget> = {
   code: 'unsupported-fields' | 'unsupported-transport' | 'unresolved-placeholder' | 'invalid-timeout' | 'foreign-server' | 'transport-conflict'
     | 'invalid-document' | 'edited-server' | 'edited-agent-reset' | 'transport-reference-unavailable';
-  target: Target;
+  target: T;
   path: string;
   server?: string;
   field?: string;
@@ -24,8 +24,8 @@ export type LayoutDiagnostic = {
   reason?: string;
 };
 
-export class LayoutMcpError extends TypeError {
-  constructor(message: string, readonly diagnostic: LayoutDiagnostic) { super(message); }
+export class LayoutMcpError<T extends string = LayoutTarget> extends TypeError {
+  constructor(message: string, readonly diagnostic: LayoutDiagnostic<T>) { super(message); }
 }
 
 export function readMcpPolicy(value: unknown): LayoutMcpPolicy {

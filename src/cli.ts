@@ -1,7 +1,8 @@
 import { closeSync, linkSync, lstatSync, openSync, readFileSync, realpathSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { parseArgs } from 'node:util';
-import { applyLayout, parseLayout, readLayoutState, runRepositoryCommand, type LayoutPlan, type NavigationOptions,
+import { isHookTarget } from './hooks/format.js';
+import { layoutAdapterRegistry, applyLayout, parseLayout, readLayoutState, runRepositoryCommand, type LayoutPlan, type NavigationOptions,
   planWorkspaceHooks, applyWorkspaceHooks, inspectWorkspaceHookOperation, inspectWorkspaceHookOwnership, recoverWorkspaceHooks,
   migrateWorkspaceHookState, type WorkspaceHookBatch, type WorkspaceHookInput, type WorkspaceHookScope, type WorkspaceHookReconciliation } from 'agent-hands';
 
@@ -115,10 +116,10 @@ function hookConfig(file: string) {
     if (!record(selection)) throw new HookCliError('Expected a hook selection object');
     const {target, registration} = selection;
     if (target === 'opencode') throw new HookCliError('OpenCode uses plugins and does not support command hooks');
-    if (target !== 'claude' && target !== 'codex' && target !== 'cursor')
+    if (!isHookTarget(target))
       throw new HookCliError('Select Claude Code, Codex or Cursor for command hooks');
     if (registration !== undefined) {
-      if (target !== 'claude' || !record(registration) ||
+      if (!layoutAdapterRegistry.get(target)?.hooks?.registration || !record(registration) ||
           typeof registration.accountHome !== 'string' || !path.isAbsolute(registration.accountHome))
         throw new HookCliError('Claude Code plugin registration requires an absolute account home');
       registrationAccount = registration.accountHome;

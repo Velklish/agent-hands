@@ -1,6 +1,9 @@
 import { applyLayout, parseLayout, planLayout, readLayoutState, type LayoutChangeSet, type LayoutInput, type LayoutPlan, type LayoutResult } from 'agent-hands';
 import { planWorkspaceHooks, applyWorkspaceHooks, recoverWorkspaceHooks, type WorkspaceHookDiagnostic, type WorkspaceHookInput, type WorkspaceHookResult } from 'agent-hands';
 import { freshenRepo, type FreshWarning } from 'agent-hands';
+import { createLayoutAdapterRegistry, layoutAdapterRegistry, type LayoutAdapterDescriptor, type LayoutAdapterRegistration,
+  type LayoutAdapterRegistry, type LayoutAdapterRenderer, type LayoutApplyOptions, type LayoutDiagnostic,
+  type LayoutState, type LayoutTarget, type McpContext, type McpDocument, type McpRendering } from 'agent-hands';
 
 function renderFreshWarning(warning: FreshWarning): string {
   switch (warning.code) {
@@ -60,3 +63,50 @@ void applyLayout(planLayout({...input,scope:'mcp',mcp:{compatibility:'report',un
   rules:[{path:'/project/rules.md',optional:true}],servers:[{name:'example',placeholders:'literal',definition:{command:'node'}}]}),undefined,{stage:staged});
 // @ts-expect-error A caller cannot name an output path in the MCP policy.
 planLayout({...input,mcp:{path:'.custom'}});
+
+const descriptor = {
+  target: 'fixture', skillsDir: '.fixture/skills', agentsDir: '.fixture/agents', ext: 'md',
+  configPath: '.fixture/mcp.json', mcpMerge: true, preservesServerSettings: false,
+  reportsInvalidTimeout: false, acceptsMcpReference: false, agentResets: false,
+} satisfies LayoutAdapterDescriptor<'fixture'>;
+const registration: LayoutAdapterRegistration<'fixture'> = {
+  descriptor,
+  load(): LayoutAdapterRenderer {
+    return {
+      renderAgent: agent => String(agent.prompt ?? ''),
+      renderMcp(servers: Record<string, unknown>, _context: McpContext): McpRendering {
+        const document: McpDocument = {path: descriptor.configPath, key: 'servers', servers};
+        return {file: {path: document.path, content: JSON.stringify({servers})}, document, empty: !Object.keys(servers).length};
+      },
+    };
+  },
+};
+type ExtendedTarget = LayoutTarget | 'fixture';
+const builtins: LayoutAdapterRegistry = layoutAdapterRegistry;
+const registry: LayoutAdapterRegistry<ExtendedTarget> = createLayoutAdapterRegistry([registration]);
+const listed: readonly LayoutAdapterDescriptor<ExtendedTarget>[] = registry.list();
+void listed;
+void builtins.get('unknown');
+const extendedInput: LayoutInput<ExtendedTarget> = {...input, target:'fixture'};
+const extendedPlan: LayoutPlan<ExtendedTarget> = planLayout(extendedInput, registry);
+const extendedState: LayoutState<ExtendedTarget> = readLayoutState(raw, registry);
+const extendedOptions: LayoutApplyOptions<ExtendedTarget> = {
+  stage(changes: LayoutChangeSet<ExtendedTarget>) {
+    const diagnostics: readonly LayoutDiagnostic<ExtendedTarget>[] = changes.diagnostics;
+    void diagnostics;
+  },
+};
+const extendedResult: Promise<LayoutResult<ExtendedTarget>> = applyLayout(extendedPlan, extendedState, extendedOptions);
+void extendedResult;
+void applyLayout(parseLayout(raw, registry), extendedState);
+// @ts-expect-error The selected registry determines available targets.
+planLayout({...input, target:'unregistered'}, registry);
+// @ts-expect-error Default operations cannot use a local target.
+planLayout(extendedInput);
+// @ts-expect-error An ownership receipt cannot widen the target type of a plan.
+void applyLayout(extendedPlan, {target:'unregistered', files:{}});
+// @ts-expect-error An apply callback cannot widen the target type of a plan.
+void applyLayout(extendedPlan, undefined, {stage: (_: LayoutChangeSet<'unregistered'>) => {}});
+// @ts-expect-error Local adapters cannot register command hook formats.
+const withHooks: LayoutAdapterRegistration<'fixture'> = {...registration, descriptor: {...descriptor, hooks:{path:'hooks.json', preferences:false, registration:false}}};
+void withHooks;

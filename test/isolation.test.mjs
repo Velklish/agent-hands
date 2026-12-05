@@ -85,19 +85,24 @@ function snapshot(root) {
   }));
 }
 
-for (const target of targets) test(`${target}: package root applies with all sibling modules absent and preserves all three neighbors`, async t => {
-  const dir = scratch(t), root = path.join(dir,'workspace'), distribution = path.join(dir,'node_modules','agent-hands');
+function isolatedPackage(dir, target) {
+  const distribution = path.join(dir,'node_modules','agent-hands');
   const lib = path.join(distribution,'dist'), sourceDist = path.resolve('dist');
-  fs.mkdirSync(root);
   fs.mkdirSync(distribution,{recursive:true});
   fs.copyFileSync('package.json',path.join(distribution,'package.json'));
   fs.cpSync(sourceDist,lib,{recursive:true,filter:file => {
-    const [layout, adapters, name] = path.relative(sourceDist,file).split(path.sep);
-    return layout !== 'layout' || adapters !== 'adapters' || !name || name === target;
+    const [layout, adapters, name, entry] = path.relative(sourceDist,file).split(path.sep);
+    return layout !== 'layout' || adapters !== 'adapters' || !entry || name === target || entry === 'descriptor.js';
   }});
   for (const dependency of ['yaml','smol-toml']) fs.symlinkSync(path.resolve('node_modules',dependency),path.join(dir,'node_modules',dependency),process.platform === 'win32' ? 'junction' : 'dir');
+  return lib;
+}
+
+for (const target of targets) test(`${target}: package root applies with all sibling modules absent and preserves all three neighbors`, async t => {
+  const dir = scratch(t), root = path.join(dir,'workspace'), lib = isolatedPackage(dir,target);
+  fs.mkdirSync(root);
   const siblings = targets.filter(other => other !== target);
-  for (const other of siblings) assert.equal(fs.existsSync(path.join(lib,'layout','adapters',other)),false);
+  for (const other of siblings) assert.deepEqual(fs.readdirSync(path.join(lib,'layout','adapters',other)),['descriptor.js']);
   graph(lib,`layout/adapters/${target}/index.js`,target);
 
   const selection = harness => {
@@ -132,13 +137,17 @@ for (const target of targets) test(`${target}: package root applies with all sib
   }
   const witness = path.join(dir,'selected-state.json');
   const script = put(dir,'apply.mjs',`
-    import {planLayout, applyLayout, readLayoutState} from 'agent-hands';
+    import {layoutAdapterRegistry, planLayout, applyLayout, readLayoutState} from 'agent-hands';
     import assert from 'node:assert/strict';
     import {readFileSync,writeFileSync} from 'node:fs';
     const prune = process.argv[2] === 'prune';
     const plan = planLayout(prune ? ${JSON.stringify(input(root,target))} : ${JSON.stringify(plan)});
     assert.deepEqual(plan.files.map(file => file.path).sort(), prune ? [] : ${JSON.stringify(expectedOwnFiles)}, 'unexpected planned paths');
-    const previous = prune ? readLayoutState(JSON.parse(readFileSync(${JSON.stringify(witness)},'utf8'))) : undefined;
+    assert.deepEqual(layoutAdapterRegistry.list().map(row => row.target).sort(), ${JSON.stringify([...targets].sort())});
+    assert.equal(layoutAdapterRegistry.get(${JSON.stringify(target)}).configPath, ${JSON.stringify(mcp)});
+    const receipt = prune ? JSON.parse(readFileSync(${JSON.stringify(witness)},'utf8')) : undefined;
+    if (receipt) delete receipt.target;
+    const previous = receipt ? readLayoutState(receipt) : undefined;
     const result = await applyLayout(plan,previous);
     writeFileSync(${JSON.stringify(witness)},JSON.stringify(result.state));
   `);
@@ -202,4 +211,74 @@ for (const target of targets) test(`${target}: package root applies with all sib
   }
   fs.writeFileSync(foreign[0].file,'changed');
   assert.throws(checkForeign,/foreign ownership changed/);
+});
+
+test('a local adapter plans, applies and reads receipts with every built-in implementation absent', t => {
+  const dir = scratch(t);
+  isolatedPackage(dir);
+  const script = put(dir,'registry.mjs',`
+    import assert from 'node:assert/strict';
+    import {readFileSync, readdirSync, writeFileSync} from 'node:fs';
+    import {applyLayout, createLayoutAdapterRegistry, layoutAdapterRegistry, parseLayout, planLayout, readLayoutState} from 'agent-hands';
+    const root = process.cwd();
+    const path = '.fixture/servers.json';
+    const descriptor = {target:'fixture', skillsDir:'.fixture/skills', agentsDir:'.fixture/agents', ext:'md',
+      configPath:path, mcpMerge:true, preservesServerSettings:false, reportsInvalidTimeout:false,
+      acceptsMcpReference:false, agentResets:false};
+    let loads = 0;
+    const registration = {descriptor, load() {
+      loads++;
+      return {renderAgent: agent => agent.prompt, renderMcp(servers,context) {
+        return {file:{path,content:JSON.stringify({servers})},empty:!Object.keys(servers).length,
+          ...(context.policy.mode !== 'replace' && {document:{path,key:'servers',servers}})};
+      }};
+    }};
+    const registry = createLayoutAdapterRegistry([registration]);
+    assert.equal(registry.list().length,5);
+    assert.equal(layoutAdapterRegistry.get('fixture'),undefined);
+    assert.ok(Object.isFrozen(registry.get('fixture')));
+    assert.throws(() => createLayoutAdapterRegistry([registration,registration]), {name:'TypeError'});
+    for (const target of ['claude','shared-mcp','../fixture']) {
+      assert.throws(() => createLayoutAdapterRegistry([{...registration,descriptor:{...descriptor,target}}]), {name:'TypeError'});
+    }
+    assert.throws(() => createLayoutAdapterRegistry([{...registration,descriptor:{...descriptor,hooks:{}}}]), {name:'TypeError'});
+    const empty = {root,target:'fixture',skills:[],subagents:[],servers:[],rules:[]};
+    const legacy = {files:{},serverKeys:{'.mcp.json':{tool:'a'.repeat(64)}},createdMcp:['.mcp.json']};
+    assert.deepEqual(readLayoutState({...legacy,target:'claude'},registry), {...legacy,target:'claude'});
+    assert.deepEqual(readLayoutState(legacy,registry), legacy);
+    assert.throws(() => readLayoutState({...legacy,target:'fixture'},registry), /Invalid MCP state path/);
+    assert.throws(() => readLayoutState({...legacy,target:'shared-mcp'},registry), /Invalid ownership target/);
+    assert.throws(() => readLayoutState({target:'fixture',files:{},agentResets:[]},registry), /Invalid ownership target for inherited agent resets/);
+    assert.throws(() => parseLayout({...empty,target:'unknown'},registry), /Unsupported layout target/);
+    assert.throws(() => planLayout(empty), /Unsupported layout target/);
+    for (const mcp of [{resetInheritedAgents:true},{comments:['unsupported']},{transportReference:'/fixture'}]) {
+      assert.throws(() => planLayout({...empty,mcp},registry), {name:'TypeError'});
+    }
+    assert.equal(loads,0,'descriptor and receipt operations do not load renderers');
+    assert.throws(() => planLayout({...empty,target:'claude'},registry), {code:'MODULE_NOT_FOUND'});
+    const noMerge = createLayoutAdapterRegistry([{...registration,descriptor:{...descriptor,mcpMerge:false}}]);
+    assert.throws(() => planLayout({...empty,mcp:{mode:'merge'}},noMerge), /does not support per-key/);
+    assert.throws(() => planLayout(empty,noMerge), /MCP rendering does not match layout descriptor/);
+    const wrongPath = createLayoutAdapterRegistry([{...registration,descriptor:{...descriptor,configPath:'.fixture/other.json'}}]);
+    assert.throws(() => planLayout({...empty,mcp:{mode:'replace'}},wrongPath), /MCP rendering does not match layout descriptor/);
+    assert.deepEqual(planLayout({...empty,mcp:{mode:'replace',emitEmpty:true}},registry).files.map(file => file.path),[path]);
+    const badResets = createLayoutAdapterRegistry([{...registration,descriptor:{...descriptor,agentResets:true}}]);
+    assert.throws(() => planLayout(empty,badResets), /Layout renderer does not match descriptor/);
+    const before = readdirSync(root);
+    const plan = planLayout({...empty,servers:[{name:'tool',definition:{command:'node'}}],
+      subagents:[{name:'probe',description:'Probe',prompt:'probe bytes'}]},registry);
+    assert.deepEqual(readdirSync(root),before);
+    await assert.rejects(applyLayout(plan,{...legacy,target:'claude'}), /Ownership belongs to claude/);
+    await assert.rejects(applyLayout(plan,legacy), /Invalid MCP state path/);
+    assert.deepEqual(readdirSync(root),before);
+    const result = await applyLayout(plan);
+    assert.equal(readFileSync('.fixture/agents/probe.md','utf8'),'probe bytes');
+    assert.deepEqual(JSON.parse(readFileSync(path,'utf8')), {servers:{tool:{command:'node'}}});
+    writeFileSync('ownership.json',JSON.stringify(result.state));
+    const state = readLayoutState(JSON.parse(readFileSync('ownership.json','utf8')),registry);
+    assert.deepEqual(state,result.state);
+    const prune = await applyLayout(parseLayout(empty,registry),state);
+    assert.deepEqual(prune.removed.sort(), ['.fixture/agents/probe.md',path].sort());
+  `);
+  execFileSync(process.execPath,[script],{cwd:dir,stdio:'pipe'});
 });

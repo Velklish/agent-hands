@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Discover layout and command hook capabilities through one adapter registry. Register local renderers for the layout API and read existing receipts through metadata alone.
+
 ## 0.3.0
 
 - Report interrupted GitLab response body reads as network failures.

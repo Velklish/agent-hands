@@ -1,5 +1,6 @@
 /// <reference types="node" preserve="true" />
 export { applyLayout, parseLayout, planLayout, readLayoutState, LayoutConflictError, LayoutMcpError } from './layout/plan.js';
+export { layoutAdapterRegistry, createLayoutAdapterRegistry } from './layout/registry.js';
 export { createOutputWriter, copyEntries } from './layout/writer.js';
 export { artifactGroup, artifactLayout } from './layout/artifacts.js';
 export { collectSkills, collectSharedDirs, parseFrontmatter, SHARED_DIR } from './layout/skills.js';

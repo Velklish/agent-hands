@@ -1,6 +1,8 @@
 /// <reference types="node" preserve="true" />
 export { applyLayout, parseLayout, planLayout, readLayoutState, LayoutConflictError, LayoutMcpError } from './layout/plan.js';
 export type { LayoutFile, LayoutInput, LayoutPlan, LayoutResult, LayoutState, LayoutResource, LayoutNotice, LayoutApplyOptions, LayoutChangeSet, LayoutMcpPolicy, LayoutDiagnostic, LayoutRule } from './layout/plan.js';
+export { layoutAdapterRegistry, createLayoutAdapterRegistry } from './layout/registry.js';
+export type { LayoutTarget, LayoutAdapterDescriptor, LayoutAdapterRegistration, LayoutAdapterRenderer, LayoutAdapterRegistry, McpContext, McpDocument, McpRendering } from './layout/adapter.js';
 export { createOutputWriter, copyEntries } from './layout/writer.js';
 export type { OutputWriter, OutputWriterOptions, OutputMutations, CopyEntry, Staged as StagedOutput, Ownership as OutputOwnership, Artifacts as OutputArtifacts, ArtifactChange as ArtifactOutput, Change as OutputChange, WriterMessages } from './layout/writer.js';
 export { artifactGroup, artifactLayout } from './layout/artifacts.js';

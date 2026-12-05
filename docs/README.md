@@ -10,6 +10,7 @@ The canonical project documentation. For current work, use `npx --no-install bac
 | [backlog/](backlog/README.md) | Task tracker: one file per task, status is the directory, summary is `npx --no-install backslop status` | Living |
 | [archive/](archive/README.md) | Closed tasks: the `LOG.md` journal and the directories not yet folded into it | Living |
 | [adr/adr-001-process.md](adr/adr-001-process.md) | Tasks and decisions are managed with backslop | Accepted |
+| [adr/adr-002-layout-adapter-registry.md](adr/adr-002-layout-adapter-registry.md) | Layout and command hook capability discovery | Accepted |
 
 ## Cross-cutting principles
 

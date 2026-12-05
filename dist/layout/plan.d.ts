@@ -1,8 +1,11 @@
-import { type LayoutInput } from './engine.js';
+import type { LayoutAdapterRegistry } from './adapter.js';
+import { type LayoutInput, type LayoutPlan } from './engine.js';
 export { applyLayout, readLayoutState, LayoutConflictError } from './engine.js';
 export type { LayoutFile, LayoutInput, LayoutPlan, LayoutResult, LayoutState, LayoutResource, LayoutNotice, LayoutApplyOptions, LayoutChangeSet } from './engine.js';
 export { LayoutMcpError } from './mcp-policy.js';
 export type { LayoutMcpPolicy, LayoutDiagnostic } from './mcp-policy.js';
 export type { LayoutRule } from './rule-files.js';
-export declare function parseLayout(value: unknown): import("./engine.js").LayoutPlan;
-export declare function planLayout(input: LayoutInput): import("./engine.js").LayoutPlan;
+export declare function parseLayout(value: unknown): LayoutPlan;
+export declare function parseLayout<T extends string>(value: unknown, registry: LayoutAdapterRegistry<T>): LayoutPlan<T>;
+export declare function planLayout(input: LayoutInput): LayoutPlan;
+export declare function planLayout<T extends string>(input: LayoutInput<NoInfer<T>>, registry: LayoutAdapterRegistry<T>): LayoutPlan<T>;

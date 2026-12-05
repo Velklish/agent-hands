@@ -1,8 +1,10 @@
 import path from 'node:path';
 import { lstatSync, mkdirSync, readdirSync, realpathSync, renameSync, rmdirSync } from 'node:fs';
 import { isDeepStrictEqual } from 'node:util';
-import { isTarget, type Target } from '../layout/adapter.js';
-import { format } from './format.js';
+import type { LayoutTarget } from '../layout/adapter.js';
+import { layoutAdapterRegistry } from '../layout/registry.js';
+import type { HookTarget as CommandTarget } from './hook-plan.js';
+import { format, isHookTarget } from './format.js';
 import { confirmedHookIntents, inspectHookOwnership, prepareHookDocument } from './hook-delivery.js';
 import { assertHookOperationIdle, commitHookOperation, commitWithParticipant, findHookOperation, inspectOrphanedHookOperation,
   reconcileOrphanedHookOperation, recoverWithParticipant, recoverHookOperation, withAccountLock, withHookStateLock,
@@ -14,7 +16,7 @@ import type { WorkspaceHookDiagnostic, WorkspacePreferences, WorkspaceRegistrati
   WorkspaceRegistrationInspection, WorkspaceRegistrationStatus, WorkspaceHookStateLocation, WorkspaceHookStateScope } from './options.js';
 
 export interface WorkspaceHook { owner: string; event: string; command: string; matcher?: string; timeout?: number }
-export interface WorkspaceHookScope extends WorkspaceHookStateScope { target: Target }
+export interface WorkspaceHookScope extends WorkspaceHookStateScope { target: LayoutTarget }
 export interface WorkspaceHookInput extends WorkspaceHookScope {
   enabled: boolean;
   hooks: readonly WorkspaceHook[];
@@ -30,8 +32,7 @@ export interface WorkspaceHookBatch extends WorkspaceHookStateScope {
   selections: readonly Omit<WorkspaceHookInput,keyof WorkspaceHookStateScope>[];
   accountHome?:string;
 }
-const commandTargets = ['claude','codex','cursor'] as const;
-type CommandTarget = Exclude<Target,'opencode'>;
+const commandTargets = layoutAdapterRegistry.list().map(({target}) => target).filter(isHookTarget);
 const registrationParts = ['marketplaces','installations','localSettings','accountSettings','registration'] as const;
 type EvidencePart = 'document'|'ownership'|'preferences'|typeof registrationParts[number];
 export interface WorkspaceHookEvidence { target:CommandTarget; part:EvidencePart; sha256:string|null }
@@ -46,14 +47,14 @@ export interface WorkspaceHookReconciliation {
   registration?:{marketplace:string;plugin:string;version:string;fingerprint:string};
 }
 export interface WorkspaceHookBatchScope extends WorkspaceHookStateScope {
-  targets: readonly Target[];
+  targets: readonly LayoutTarget[];
   accountHome?:string;
   reconcile?:WorkspaceHookReconciliation;
 }
 
 function locations(input: WorkspaceHookScope) {
   const {target} = input;
-  if (!isTarget(target) || target === 'opencode') throw new TypeError('Unsupported workspace command hook target');
+  if (!isHookTarget(target)) throw new TypeError('Unsupported workspace command hook target');
   const {base,local,checkLocation} = hookStatePaths(input);
   checkLocation();
   const native = format(target);
@@ -281,7 +282,7 @@ export interface WorkspaceHookReconciliationEvidence {
   supported:boolean;
 }
 export type PendingWorkspaceHooks = {pending:false;registration:false;blockedBy?:'another-project'} |
-  {pending:true;registration:boolean;targets:Target[];accountScoped?:true;reconciliation?:WorkspaceHookReconciliationEvidence};
+  {pending:true;registration:boolean;targets:LayoutTarget[];accountScoped?:true;reconciliation?:WorkspaceHookReconciliationEvidence};
 export function inspectWorkspaceHookOperation(input:WorkspaceHookStateScope & {accountHome?:string;evidence?:boolean}):PendingWorkspaceHooks {
   const {accountHome,evidence,stateLocation} = input;
   const account = canonicalAccountHome(accountHome);
@@ -312,7 +313,8 @@ export function inspectWorkspaceHookOperation(input:WorkspaceHookStateScope & {a
     throw new Error('Hook operation account does not match');
   const targets = commandTargets.filter(target => recorded.targets.includes(path.join(local,target,'ownership.json')));
   if (!targets.length) throw new Error('Unrecognized workspace operation targets');
-  const registrationPath = targets.includes('claude') ? format('claude').registrationPath?.(local) : undefined;
+  const registrationTarget = targets.find(target => layoutAdapterRegistry.get(target)?.hooks?.registration);
+  const registrationPath = registrationTarget && format(registrationTarget).registrationPath?.(local);
   const registration = registrationPath !== undefined && recorded.targets.includes(registrationPath);
   const accountScoped = recorded.pointers.length === 2;
   let reconciliation;
@@ -325,7 +327,7 @@ export function inspectWorkspaceHookOperation(input:WorkspaceHookStateScope & {a
   }
   return {pending:true,registration,targets,...(!registration && accountScoped && {accountScoped:true}),...(reconciliation && {reconciliation})};
 }
-function recoveryContext(input:WorkspaceHookStateScope,targets:readonly Target[],account:string|undefined,registration:boolean) {
+function recoveryContext(input:WorkspaceHookStateScope,targets:readonly LayoutTarget[],account:string|undefined,registration:boolean) {
   if (!targets.length || new Set(targets).size !== targets.length) throw new TypeError('Expected distinct hook targets');
   const selections = [...targets].sort().map(target => locations({...input,target}));
   const parts = selections.flatMap(({base,local,native,target,document,state}) => {

@@ -1,5 +1,6 @@
+import { descriptor } from './descriptor.js';
 import { type AgentDefinition, readOnlyAgent, yamlValue } from '../../subagents.js';
-import { mergedMcpPath, type LayoutAdapter } from '../../adapter.js';
+import { type LayoutAdapterRenderer } from '../../adapter.js';
 import { renderMcpJson } from '../../mcp.js';
 
 function transpileCursor(a: AgentDefinition) {
@@ -11,11 +12,9 @@ function transpileCursor(a: AgentDefinition) {
 }
 
 
-const target = 'cursor';
-const path = mergedMcpPath.cursor;
-export const adapter: LayoutAdapter = {
-  target, skillsDir: '.cursor/skills', agentsDir: '.cursor/agents', ext: 'md',
-  renderAgent: transpileCursor, configPath: path, preservesServerSettings: true,
+const {configPath: path} = descriptor;
+export const adapter: LayoutAdapterRenderer = {
+  renderAgent: transpileCursor,
   renderMcp(servers) {
     return { file: { path, content: renderMcpJson(servers) }, document: { path, key: 'mcpServers', servers }, empty: !Object.keys(servers).length };
   },

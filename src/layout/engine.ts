@@ -7,7 +7,9 @@ import { SHARED_DIR, validateSkill } from './skills.js';
 import { stageContent, type ResourceOwner } from './content.js';
 import { readRule, selectRuleEntries, type LayoutRule } from './rule-files.js';
 import { mergeMcpServers, object, renderMcpJson, resolveEnvironment, sameServerConfig, serverHash, valueEnvironmentNames, writeToolRecord } from './mcp.js';
-import { isMergedMcpPath, isTarget, mcpReporter, type LayoutAdapter, type Target, type McpContext, type McpDocument } from './adapter.js';
+import { mcpReporter, type LayoutAdapterDescriptor, type LayoutAdapterRegistry, type LayoutAdapterRenderer,
+  type LayoutTarget, type McpContext, type McpDocument } from './adapter.js';
+import { isLayoutPath, layoutAdapterRegistry, loadRenderer } from './registry.js';
 import { LayoutMcpError, readMcpPolicy, type LayoutMcpPolicy, type LayoutDiagnostic } from './mcp-policy.js';
 
 export interface LayoutFile { path: string; content: string | Uint8Array; executable?: boolean }
@@ -18,9 +20,9 @@ export class LayoutConflictError extends Error {
     super(`Output collision: ${output} (${first ?? '?'} / ${second})`);
   }
 }
-export interface LayoutInput {
+export interface LayoutInput<T extends string = LayoutTarget> {
   root: string;
-  target: Target;
+  target: T;
   skills: readonly { name: string; dirAbs: string; source?: string }[];
   sharedDirs?: readonly { srcAbs: string; source?: string }[];
   subagents: readonly { name: string; description: string; prompt: string; model?: string; tools?: readonly string[]; source?: string; file?: string }[];
@@ -34,31 +36,31 @@ export interface LayoutInput {
   writeTools?: Readonly<Record<string, { source: string; write: readonly string[] }>>;
 }
 const planBrand: unique symbol = Symbol('layout plan');
-export interface LayoutPlan { readonly [planBrand]: true; root: string; files: readonly LayoutFile[]; rules?: readonly string[];
+export interface LayoutPlan<T extends string = LayoutTarget> { readonly [planBrand]: true; root: string; files: readonly LayoutFile[]; rules?: readonly string[];
   resources: readonly LayoutResource[]; notices: readonly LayoutNotice[];
-  diagnostics: readonly LayoutDiagnostic[];
+  diagnostics: readonly LayoutDiagnostic<T>[];
   mcpFingerprints?: {path: string; current: Readonly<Record<string,string>>; legacy?: Readonly<Record<string,string>>};
   requiredVars?: readonly string[]; writeTools?: readonly { server: string; tool: string }[] }
-export interface LayoutState { target?: Target; files: Record<string, string>; serverKeys?: Record<string, Record<string, string>>; createdMcp?: string[]; agentResets?: string[] }
-export interface LayoutResult { state: LayoutState; written: string[]; updated: string[]; removed: string[]; diagnostics: readonly LayoutDiagnostic[] }
-export interface LayoutChangeSet {
+export interface LayoutState<T extends string = LayoutTarget> { target?: T; files: Record<string, string>; serverKeys?: Record<string, Record<string, string>>; createdMcp?: string[]; agentResets?: string[] }
+export interface LayoutResult<T extends string = LayoutTarget> { state: LayoutState<T>; written: string[]; updated: string[]; removed: string[]; diagnostics: readonly LayoutDiagnostic<T>[] }
+export interface LayoutChangeSet<T extends string = LayoutTarget> {
   readonly writes: readonly (LayoutFile & {secure: boolean})[];
   readonly removes: readonly string[];
-  readonly state: LayoutState;
-  readonly diagnostics: readonly LayoutDiagnostic[];
+  readonly state: LayoutState<T>;
+  readonly diagnostics: readonly LayoutDiagnostic<T>[];
   assertCurrent(): void;
 }
-export interface LayoutApplyOptions {
-  stage?: (changes: LayoutChangeSet) => void | Promise<void>;
-  publishOwnership?: (state: LayoutState) => void | Promise<void>;
+export interface LayoutApplyOptions<T extends string = LayoutTarget> {
+  stage?: (changes: LayoutChangeSet<T>) => void | Promise<void>;
+  publishOwnership?: (state: LayoutState<T>) => void | Promise<void>;
 }
-interface Application {
-  adapter: LayoutAdapter; root: string; entries: LayoutFile[]; checkSources: () => void;
-  mcp?: McpDocument; resets?: McpDocument & {entry:unknown}; policy: LayoutMcpPolicy; scope: NonNullable<LayoutInput['scope']>; diagnostics: LayoutDiagnostic[];
+interface Application<T extends string> {
+  registry: LayoutAdapterRegistry<T>; adapter: LayoutAdapterDescriptor<T>; renderer: LayoutAdapterRenderer; root: string; entries: LayoutFile[]; checkSources: () => void;
+  mcp?: McpDocument; resets?: McpDocument & {entry:unknown}; policy: LayoutMcpPolicy; scope: NonNullable<LayoutInput['scope']>; diagnostics: LayoutDiagnostic<T>[];
   rulesMode: NonNullable<LayoutInput['rulesMode']>;
 }
-const applications = new WeakMap<LayoutPlan, Application>();
-const rulesDir = (target: Target) => `.agents/rules/${target}`;
+const applications = new WeakMap<LayoutPlan<string>, Application<string>>();
+const rulesDir = (target: string) => `.agents/rules/${target}`;
 
 function list(input: Record<string, unknown>, key: string) {
   const value = input[key];
@@ -91,20 +93,22 @@ function sourceLabel(value: unknown) {
   return value;
 }
 
-export function prepare(value: unknown, select: (target: unknown) => LayoutAdapter): LayoutPlan {
+export function prepare<T extends string>(value: unknown, registry: LayoutAdapterRegistry<T>): LayoutPlan<T> {
   const input = fields(value, 'layout', ['root', 'target', 'skills', 'sharedDirs', 'servers', 'subagents', 'rules', 'rulesMode','env', 'writeTools', 'supportingFiles','scope','mcp']);
   const { root } = input;
   if (typeof root !== 'string' || !path.isAbsolute(root)) throw new TypeError('Expected an absolute workspace root');
-  const adapter = select(input.target);
+  const adapter = typeof input.target === 'string' ? registry.get(input.target) : undefined;
+  if (!adapter) throw new TypeError('Unsupported layout target');
   const scope = input.scope === undefined ? 'all' : input.scope;
   if (scope !== 'all' && scope !== 'resources' && scope !== 'mcp') throw new TypeError('Invalid layout scope');
   const rulesMode = input.rulesMode === undefined ? 'copy' : input.rulesMode;
   if (rulesMode !== 'copy' && rulesMode !== 'select') throw new TypeError('Invalid layout rule mode');
   const policy = readMcpPolicy(input.mcp);
-  if (policy.mode === 'merge' && !isMergedMcpPath(adapter.configPath,adapter.target)) throw new TypeError('Target does not support per-key MCP ownership');
+  if (policy.mode === 'merge' && !adapter.mcpMerge) throw new TypeError('Target does not support per-key MCP ownership');
   if (policy.resetInheritedAgents && !adapter.agentResets) throw new TypeError('Target does not support inherited agent resets');
   if ((policy.comments !== undefined || policy.transportReference !== undefined) && !adapter.acceptsMcpReference) throw new TypeError('Target does not support MCP comments or a transport reference');
-  const diagnostics: LayoutDiagnostic[] = [];
+  const renderer = loadRenderer(registry, adapter);
+  const diagnostics: LayoutDiagnostic<T>[] = [];
   const report = mcpReporter(adapter,policy,diagnostics);
   const supportingFiles = input.supportingFiles ?? 'strict';
   if (supportingFiles !== 'strict' && supportingFiles !== 'skip-nonregular') throw new TypeError('Unknown supporting file policy');
@@ -199,7 +203,7 @@ export function prepare(value: unknown, select: (target: unknown) => LayoutAdapt
       stage(file.rel, file.content, file.executable, origin ?? src);
       remember(file.rel, path.relative(dest, file.rel), owner);
     }
-  } }, adapter, { skills, sharedDirs, subagents });
+  } }, adapter, renderer, { skills, sharedDirs, subagents });
   if (rulesMode === 'copy') for (const [index, rule] of rules.entries()) {
     const bytes = readRule(rule.file);
     const digest = sha256(bytes);
@@ -214,14 +218,19 @@ export function prepare(value: unknown, select: (target: unknown) => LayoutAdapt
       if (entries.has(dir.toLowerCase())) throw new Error(`Output collision: ${dir} is a parent of ${rel}`);
     }
   }
-  const mcp = scope === 'resources' ? undefined : adapter.renderMcp(resolved,{policy,literal,report,watchSource:check=>sources.push(check)});
+  const mcp = scope === 'resources' ? undefined : renderer.renderMcp(resolved,{policy,literal,report,watchSource:check=>sources.push(check)});
+  if (scope !== 'resources' && (mcp?.file?.path !== adapter.configPath
+      || (mcp.document && (!adapter.mcpMerge || mcp.document.path !== adapter.configPath))
+      || (!mcp.document && adapter.mcpMerge && policy.mode !== 'replace'))) {
+    throw new TypeError(`MCP rendering does not match layout descriptor: ${adapter.target}`);
+  }
   const files = [...entries.values(), ...(mcp && (!mcp.empty || policy.emitEmpty) ? [mcp.file] : [])];
   const mcpFingerprints = mcp?.document && {path:mcp.document.path, current:hashEntries(mcp.document.servers), ...(mcp.legacyHashes && {legacy:mcp.legacyHashes})};
-  const result: LayoutPlan = { [planBrand]: true, root, files: files.map(f => ({ ...f, content: typeof f.content === 'string' ? f.content : Buffer.from(f.content) })),
+  const result: LayoutPlan<T> = { [planBrand]: true, root, files: files.map(f => ({ ...f, content: typeof f.content === 'string' ? f.content : Buffer.from(f.content) })),
     resources: [...resources.values()], notices, diagnostics: structuredClone(diagnostics), ...(mcpFingerprints && {mcpFingerprints}),
     ...(rules.length ? { rules: rules.map(row => row.file) } : {}), ...(requiredVars.length ? { requiredVars } : {}), ...(writeTools ? { writeTools } : {}) };
-  const resets = scope !== 'resources' && policy.resetInheritedAgents ? adapter.agentResets?.(subagents.map(agent=>agent.name)) : undefined;
-  applications.set(result, { adapter, root, entries: files, mcp: policy.mode === 'replace' ? undefined : mcp?.document, resets, policy, scope, rulesMode, diagnostics,
+  const resets = scope !== 'resources' && policy.resetInheritedAgents ? renderAgentResets(renderer, subagents.map(agent=>agent.name)) : undefined;
+  applications.set(result, { registry, adapter, renderer, root, entries: files, mcp: policy.mode === 'replace' ? undefined : mcp?.document, resets, policy, scope, rulesMode, diagnostics,
     checkSources: () => { for (const check of sources) check(); } });
   return result;
 }
@@ -230,7 +239,7 @@ function hashEntries(entries: Record<string,unknown>) {
   return Object.fromEntries(Object.entries(entries).map(([name,entry])=>[name,serverHash(entry)]));
 }
 
-function prepareCompatibleServer(raw: Record<string,unknown>, adapter: LayoutAdapter, report: McpContext['report']) {
+function prepareCompatibleServer(raw: Record<string,unknown>, adapter: LayoutAdapterDescriptor<string>, report: McpContext['report']) {
   const name = String(raw.name);
   sourceLabel(raw.source);
   const value = raw.definition;
@@ -308,13 +317,17 @@ function readHashes(value: unknown) {
   }));
 }
 
-export function readLayoutState(value: unknown): LayoutState {
+export function readLayoutState(value: unknown): LayoutState;
+export function readLayoutState<T extends string>(value: unknown, registry: LayoutAdapterRegistry<T>): LayoutState<T>;
+export function readLayoutState(value: unknown, registry: LayoutAdapterRegistry<string> = layoutAdapterRegistry): LayoutState<string> {
   const { target, files, serverKeys, createdMcp, agentResets } = fields(value, 'ownership state', ['target','files', 'serverKeys', 'createdMcp','agentResets']);
-  if (target !== undefined && !isTarget(target)) throw new TypeError('Invalid ownership target');
+  const adapter = typeof target === 'string' ? registry.get(target) : undefined;
+  if (target !== undefined && !adapter) throw new TypeError('Invalid ownership target');
+  const keyPaths = (adapter ? [adapter] : registry.list()).filter(candidate => candidate.mcpMerge).map(candidate => candidate.configPath);
   const ownedFiles = readHashes(files);
   const keyMap = serverKeys === undefined ? {} : fields(serverKeys, 'MCP ownership', object(serverKeys) ? Object.keys(serverKeys) : []);
   const ownedKeys = Object.fromEntries(Object.entries(keyMap).map(([rel, hashes]) => {
-    if (!isMergedMcpPath(rel, target)) throw new TypeError(`Invalid MCP state path: ${rel}`);
+    if (!keyPaths.includes(rel)) throw new TypeError(`Invalid MCP state path: ${rel}`);
     return [rel, readHashes(hashes)];
   }));
   const created = createdMcp === undefined ? [] : stringList(createdMcp, 'Expected an array of created MCP paths');
@@ -323,27 +336,30 @@ export function readLayoutState(value: unknown): LayoutState {
   }
   const resets = agentResets === undefined ? undefined : stringList(agentResets,'Expected an array of agent reset names');
   if (resets) {
-    if (target !== undefined && target !== 'opencode') throw new TypeError('Invalid ownership target for inherited agent resets');
+    if (adapter && !adapter.agentResets) throw new TypeError('Invalid ownership target for inherited agent resets');
     const seen = new Set<string>();
     for (const name of resets) unique(seen,segment(name,'agent reset'),'agent reset');
   }
-  return { ...(target === undefined ? {} : { target }), files: ownedFiles, serverKeys: ownedKeys, createdMcp: created, ...(resets && {agentResets:resets}) };
+  return { ...(adapter && { target: adapter.target }), files: ownedFiles, serverKeys: ownedKeys, createdMcp: created, ...(resets && {agentResets:resets}) };
 }
 
-export async function applyLayout(plan: LayoutPlan, previous: LayoutState = { files: {} }, options?: LayoutApplyOptions): Promise<LayoutResult> {
-  const application = applications.get(plan);
+export async function applyLayout<T extends string = LayoutTarget>(
+  plan: LayoutPlan<T>, previous: LayoutState<NoInfer<T>> = { files: {} }, options?: LayoutApplyOptions<NoInfer<T>>,
+): Promise<LayoutResult<T>> {
+  // The private entry was stored with this plan and the same target type.
+  const application = applications.get(plan) as Application<T> | undefined;
   if (!application) throw new Error('Expected a plan returned by planLayout');
   const settings = options === undefined ? {} : fields(options, 'layout apply options', ['stage', 'publishOwnership']);
   const { stage: requestedStage, publishOwnership } = settings;
   if (requestedStage !== undefined && typeof requestedStage !== 'function') throw new TypeError('Expected a layout stage callback');
   if (publishOwnership !== undefined && typeof publishOwnership !== 'function') throw new TypeError('Expected an ownership publisher');
   if (requestedStage && publishOwnership) throw new TypeError('Choose layout staging or ownership publication');
-  const { root, entries, mcp, adapter, scope, rulesMode, policy, resets } = application;
+  const { registry, root, entries, mcp, adapter, renderer, scope, rulesMode, policy, resets } = application;
   if (!lstatSync(root, { throwIfNoEntry: false })?.isDirectory()) throw new Error(`Expected a regular workspace root: ${root}`);
   application.checkSources();
-  const state = readLayoutState(previous);
+  const state = readLayoutState(previous, registry);
   if (state.target !== undefined && state.target !== adapter.target) throw new Error(`Ownership belongs to ${state.target}`);
-  if (state.agentResets?.length && !adapter.agentResets) throw new Error('Invalid target for inherited agent reset state');
+  if (state.agentResets && !adapter.agentResets) throw new Error('Invalid target for inherited agent reset state');
   const touchedFiles = Object.fromEntries(Object.entries(state.files).filter(([rel]) => {
     if (scope === 'mcp') return rel === adapter.configPath;
     if (scope === 'resources' && rel === adapter.configPath) return false;
@@ -403,8 +419,7 @@ export async function applyLayout(plan: LayoutPlan, previous: LayoutState = { fi
   }
   let nextResets = state.agentResets;
   if (scope !== 'resources' && (resets || state.agentResets?.length)) {
-    const document = resets ?? adapter.agentResets?.([]);
-    if (!document) throw new Error('Invalid inherited agent reset state');
+    const document = resets ?? renderAgentResets(renderer, []);
     watch(document.path);
     const reset = planAgentResets(root,document,state.agentResets ?? [],adapter.target);
     nextResets = reset.owned;
@@ -414,7 +429,7 @@ export async function applyLayout(plan: LayoutPlan, previous: LayoutState = { fi
       extra.push(document.path);
     }
   }
-  const nextState = (files: Record<string,string>): LayoutState => ({target:adapter.target, files:{...retainedFiles,...files}, serverKeys, createdMcp:[...created], ...(nextResets && {agentResets:nextResets})});
+  const nextState = (files: Record<string,string>): LayoutState<T> => ({target:adapter.target, files:{...retainedFiles,...files}, serverKeys, createdMcp:[...created], ...(nextResets && {agentResets:nextResets})});
   if (requestedStage) {
     writer.preflight();
     const finalFiles = Object.fromEntries(writer.staged.filter(file=>!writer.released.has(file.rel)).map(file=>[file.rel,file.newHash]));
@@ -422,7 +437,7 @@ export async function applyLayout(plan: LayoutPlan, previous: LayoutState = { fi
     const removes = [...Object.keys(touchedFiles).filter(rel=>!Object.hasOwn(finalFiles,rel) && !writer.released.has(rel) && watched.get(rel) !== null),...erased];
     const writes = changed.map(file=>({path:file.rel, content:Buffer.from(file.buf), secure:securePaths.has(file.rel), ...(file.mode !== null && {executable:!!file.mode})}));
     const stagedState = nextState(finalFiles);
-    await requestedStage({writes,removes:[...removes],state:structuredClone(stagedState),diagnostics:structuredClone(diagnostics),assertCurrent} satisfies LayoutChangeSet);
+    await requestedStage({writes,removes:[...removes],state:structuredClone(stagedState),diagnostics:structuredClone(diagnostics),assertCurrent} satisfies LayoutChangeSet<T>);
     return {state:stagedState,written:changed.filter(file=>file.diskHash === null).map(file=>file.rel),updated:changed.filter(file=>file.diskHash !== null).map(file=>file.rel),removed:removes,diagnostics};
   }
   const atomic = { paths: securePaths, restoreOriginalMode: true };
@@ -435,7 +450,7 @@ export async function applyLayout(plan: LayoutPlan, previous: LayoutState = { fi
   return { state: nextState(writer.files), written: writer.written, updated: writer.updated, removed, diagnostics };
 }
 
-function planMcp(root: string, mcp: McpDocument, previous: Record<string, string>, created: boolean, policy: LayoutMcpPolicy, target: Target, diagnostics: LayoutDiagnostic[]) {
+function planMcp<T extends string>(root: string, mcp: McpDocument, previous: Record<string, string>, created: boolean, policy: LayoutMcpPolicy, target: T, diagnostics: LayoutDiagnostic<T>[]) {
   const file = destination(root, mcp.path);
   const stat = lstatSync(file, { throwIfNoEntry: false });
   const previousNames = Object.keys(previous);
@@ -474,7 +489,13 @@ function planMcp(root: string, mcp: McpDocument, previous: Record<string, string
     created: !stat, remove };
 }
 
-function planAgentResets(root: string, document: McpDocument & {entry:unknown}, previous: readonly string[], target: Target) {
+function renderAgentResets(renderer: LayoutAdapterRenderer, names: readonly string[]) {
+  const document = renderer.agentResets?.(names);
+  if (!document || !isLayoutPath(document.path)) throw new TypeError('Invalid inherited agent reset rendering');
+  return document;
+}
+
+function planAgentResets<T extends string>(root: string, document: McpDocument & {entry:unknown}, previous: readonly string[], target: T) {
   if (!Object.keys(document.servers).length && !previous.length) return {owned:[]};
   const file = destination(root,document.path);
   const before = lstatSync(file,{throwIfNoEntry:false}) ? readFileSync(file,'utf8') : null;

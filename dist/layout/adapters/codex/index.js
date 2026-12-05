@@ -1,3 +1,4 @@
+import { descriptor } from './descriptor.js';
 import { readOnlyAgent } from '../../subagents.js';
 import { reportMcpIssues } from '../../adapter.js';
 import { object } from '../../mcp.js';
@@ -14,11 +15,9 @@ function transpileCodex(a) {
     lines.push(`developer_instructions = ${tomlBlock(a.prompt)}`);
     return `${lines.join('\n')}\n`;
 }
-const target = 'codex';
-const path = '.codex/config.toml';
+const { configPath: path } = descriptor;
 export const adapter = {
-    target, skillsDir: '.codex/skills', agentsDir: '.codex/agents', ext: 'toml',
-    renderAgent: transpileCodex, configPath: path, acceptsMcpReference: true,
+    renderAgent: transpileCodex,
     renderMcp(servers, context) {
         const usable = Object.fromEntries(Object.entries(servers).filter(([name, definition]) => {
             if (!object(definition) || definition.type !== 'sse')

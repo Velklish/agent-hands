@@ -1,5 +1,5 @@
 import { isDeepStrictEqual as equal } from 'node:util';
-import { format } from './format.js';
+import { format, isHookTarget } from './format.js';
 const object = (x) => x !== null && typeof x === 'object' && !Array.isArray(x);
 const exact = (x, keys) => Object.keys(x).length === keys.length && keys.every(k => Object.hasOwn(x, k));
 function parse(text) {
@@ -21,7 +21,7 @@ export function planHooks(input) {
     return planHooksFromUnknown(input);
 }
 function planHooksFromUnknown(input) {
-    if (!object(input) || !exact(input, ['target', 'documentJson', 'historyJson', 'intentsJson']) || !Object.values(Object.getOwnPropertyDescriptors(input)).every(d => 'value' in d) || (input.target !== 'claude' && input.target !== 'cursor' && input.target !== 'codex'))
+    if (!object(input) || !exact(input, ['target', 'documentJson', 'historyJson', 'intentsJson']) || !Object.values(Object.getOwnPropertyDescriptors(input)).every(d => 'value' in d) || !isHookTarget(input.target))
         return { ok: false, reason: 'invalid-input' };
     const native = format(input.target);
     let reason = 'corrupt-history';

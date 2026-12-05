@@ -30,4 +30,5 @@ export interface HookFormat {
     append(list: unknown[], entry: HookEntry): void;
     entry(owner: string, event: string, command: string, matcher?: string): HookEntry;
 }
+export declare function isHookTarget(value: unknown): value is HookTarget;
 export declare function format(target: HookTarget): HookFormat;
