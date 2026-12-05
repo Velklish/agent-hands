@@ -2,6 +2,11 @@ import type { AgentDefinition } from './subagents.js';
 import type { LayoutFile } from './engine.js';
 import { LayoutMcpError, type LayoutDiagnostic, type LayoutMcpPolicy } from './mcp-policy.js';
 export type LayoutTarget = 'claude' | 'codex' | 'cursor' | 'opencode';
+export interface LayoutAgentResetAddress {
+  readonly path: string;
+  readonly section?: string;
+  readonly key: string;
+}
 export interface LayoutAdapterDescriptor<T extends string = LayoutTarget> {
   readonly target: T;
   readonly skillsDir: string;
@@ -13,6 +18,7 @@ export interface LayoutAdapterDescriptor<T extends string = LayoutTarget> {
   readonly reportsInvalidTimeout: boolean;
   readonly acceptsMcpReference: boolean;
   readonly agentResets: boolean;
+  readonly agentResetAddress?: LayoutAgentResetAddress;
   readonly hooks?: {
     readonly path: string;
     readonly preferences: boolean;
@@ -20,7 +26,12 @@ export interface LayoutAdapterDescriptor<T extends string = LayoutTarget> {
   };
 }
 export interface LayoutAdapterRegistration<T extends string> {
-  readonly descriptor: Omit<LayoutAdapterDescriptor<T>, 'hooks'> & { readonly hooks?: never };
+  readonly descriptor: Omit<LayoutAdapterDescriptor<T>, 'hooks' | 'agentResets' | 'agentResetAddress'> & {
+    readonly hooks?: never;
+  } & (
+    { readonly agentResets: false; readonly agentResetAddress?: never } |
+    { readonly agentResets: true; readonly agentResetAddress: LayoutAgentResetAddress }
+  );
   load(): LayoutAdapterRenderer;
 }
 export interface LayoutAdapterRegistry<T extends string = LayoutTarget> {

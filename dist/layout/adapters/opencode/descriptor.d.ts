@@ -1,4 +1,3 @@
-export declare const agentResetPath = ".opencode/opencode.json";
 export declare const descriptor: {
     target: "opencode";
     skillsDir: string;
@@ -10,4 +9,8 @@ export declare const descriptor: {
     reportsInvalidTimeout: true;
     acceptsMcpReference: false;
     agentResets: true;
+    agentResetAddress: {
+        path: string;
+        key: string;
+    };
 };

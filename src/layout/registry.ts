@@ -1,11 +1,13 @@
 import { createRequire } from 'node:module';
 import type { HookFormat } from '../hooks/format.js';
 import { hookStateDirectories } from '../hooks/state-location.js';
-import type { LayoutAdapterDescriptor, LayoutAdapterRegistration, LayoutAdapterRegistry, LayoutAdapterRenderer, LayoutTarget } from './adapter.js';
+import type { LayoutAdapterDescriptor, LayoutAdapterRegistration, LayoutAdapterRegistry, LayoutAdapterRenderer,
+  LayoutAgentResetAddress, LayoutTarget } from './adapter.js';
+import { fields } from './stdio.js';
 import { descriptor as claude, projectSettingsPath } from './adapters/claude/descriptor.js';
 import { descriptor as codex } from './adapters/codex/descriptor.js';
 import { descriptor as cursor } from './adapters/cursor/descriptor.js';
-import { agentResetPath, descriptor as opencode } from './adapters/opencode/descriptor.js';
+import { descriptor as opencode } from './adapters/opencode/descriptor.js';
 
 interface Registration<T extends string> {
   readonly descriptor: LayoutAdapterDescriptor<T>;
@@ -30,7 +32,8 @@ const builtins = [
 const registrations = new WeakMap<LayoutAdapterRegistry<string>, ReadonlyMap<string, Registration<string>>>();
 const flags = ['mcpMerge', 'preservesServerSettings', 'reportsInvalidTimeout', 'acceptsMcpReference', 'agentResets'] as const;
 const safeSegment = /^[A-Za-z0-9_][A-Za-z0-9_.-]*$/;
-const reservedOutputs = [agentResetPath, projectSettingsPath, ...hookStateDirectories];
+const reservedOutputs = [projectSettingsPath, ...hookStateDirectories];
+export const legacyAgentResetTarget = opencode.target;
 
 export const rulesDir = (target: string) => `.agents/rules/${target}`;
 
@@ -49,14 +52,25 @@ function assertUnclaimedOutput(rel: string, claimed: readonly string[]) {
   if (conflict) throw new TypeError(`Overlapping layout output: ${rel} conflicts with ${conflict}`);
 }
 
-export function assertResetOutput(registry: LayoutAdapterRegistry<string>, target: string, rel: string) {
-  if (target === opencode.target && rel === agentResetPath) return;
-  assertUnclaimedOutput(rel, [...reservedOutputs, ...registry.list().filter(row => row.target !== target).flatMap(outputs)]);
-}
-
-export function isLayoutPath(value: unknown): value is string {
+function isLayoutPath(value: unknown): value is string {
   return typeof value === 'string' && !/[:\\\x00-\x1f]/.test(value)
     && value.split('/').every(part => part && !part.endsWith('.') && !part.endsWith(' '));
+}
+
+function isResetProperty(value: unknown): value is string {
+  return typeof value === 'string' && !!value.trim() && !Object.hasOwn(Object.prototype,value);
+}
+
+export function readAgentResetAddress(value: unknown): LayoutAgentResetAddress {
+  const {path, section, key} = fields(value,'agent reset address',['path','section','key']);
+  if (!isLayoutPath(path) || !isResetProperty(key) || (section !== undefined && !isResetProperty(section))) {
+    throw new TypeError('Invalid agent reset address');
+  }
+  return {path, ...(section !== undefined && {section}), key};
+}
+
+export function sameAgentResetAddress(left: LayoutAgentResetAddress, right: LayoutAgentResetAddress) {
+  return left.path === right.path && left.section === right.section && left.key === right.key;
 }
 
 export function createLayoutAdapterRegistry<T extends string = never>(
@@ -72,19 +86,25 @@ export function createLayoutAdapterRegistry<T extends string = never>(
     const id = target.toLowerCase();
     if (ids.has(id)) throw new TypeError(`Duplicate or reserved layout adapter target: ${target}`);
     const {skillsDir, agentsDir, configPath, ext, mcpMerge, preservesServerSettings, reportsInvalidTimeout,
-      acceptsMcpReference, agentResets, hooks: rawHooks} = descriptor;
+      acceptsMcpReference, agentResets, agentResetAddress: rawResetAddress, hooks: rawHooks} = descriptor;
     const hooks = rawHooks && Object.freeze({path:rawHooks.path, preferences:rawHooks.preferences, registration:rawHooks.registration});
+    const agentResetAddress = rawResetAddress === undefined ? undefined : Object.freeze(readAgentResetAddress(rawResetAddress));
     const snapshot = Object.freeze({target, skillsDir, agentsDir, configPath, ext, mcpMerge, preservesServerSettings,
-      reportsInvalidTimeout, acceptsMcpReference, agentResets, ...(hooks && {hooks})});
+      reportsInvalidTimeout, acceptsMcpReference, agentResets, ...(agentResetAddress && {agentResetAddress}), ...(hooks && {hooks})});
     if (typeof load !== 'function' || ![skillsDir, agentsDir, configPath].every(isLayoutPath)
         || typeof ext !== 'string' || !safeSegment.test(ext) || ext.endsWith('.')
         || flags.some(flag => typeof snapshot[flag] !== 'boolean')
+        || agentResets !== (agentResetAddress !== undefined)
         || (!builtin && rawHooks !== undefined) || Boolean(hooks) !== (typeof loadHooks === 'function')
         || (hooks && (!isLayoutPath(hooks.path) || typeof hooks.preferences !== 'boolean' || typeof hooks.registration !== 'boolean'))) {
       throw new TypeError(`Invalid layout adapter descriptor: ${target}`);
     }
     const paths = outputs(snapshot);
-    if (!builtin) for (const rel of paths) assertUnclaimedOutput(rel, claimed);
+    if (agentResetAddress) {
+      assertUnclaimedOutput(agentResetAddress.path, paths);
+      paths.push(agentResetAddress.path);
+    }
+    for (const rel of paths) assertUnclaimedOutput(rel, claimed);
     entries.set(target, { descriptor: snapshot, load: load.bind(registration), loadHooks });
     claimed.push(...paths);
     ids.add(id);

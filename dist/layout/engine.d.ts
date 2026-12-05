@@ -1,7 +1,7 @@
 import { type ServerEntry } from './stdio.js';
 import { type ResourceOwner } from './content.js';
 import { type LayoutRule } from './rule-files.js';
-import { type LayoutAdapterRegistry, type LayoutTarget } from './adapter.js';
+import { type LayoutAdapterRegistry, type LayoutAgentResetAddress, type LayoutTarget } from './adapter.js';
 import { type LayoutMcpPolicy, type LayoutDiagnostic } from './mcp-policy.js';
 export interface LayoutFile {
     path: string;
@@ -83,6 +83,7 @@ export interface LayoutState<T extends string = LayoutTarget> {
     serverKeys?: Record<string, Record<string, string>>;
     createdMcp?: string[];
     agentResets?: string[];
+    agentResetAddress?: LayoutAgentResetAddress;
 }
 export interface LayoutResult<T extends string = LayoutTarget> {
     state: LayoutState<T>;

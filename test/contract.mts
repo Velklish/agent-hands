@@ -1,7 +1,7 @@
 import { applyLayout, parseLayout, planLayout, readLayoutState, type LayoutChangeSet, type LayoutInput, type LayoutPlan, type LayoutResult } from 'agent-hands';
 import { planWorkspaceHooks, applyWorkspaceHooks, recoverWorkspaceHooks, type WorkspaceHookDiagnostic, type WorkspaceHookInput, type WorkspaceHookResult } from 'agent-hands';
 import { freshenRepo, type FreshWarning } from 'agent-hands';
-import { createLayoutAdapterRegistry, layoutAdapterRegistry, type LayoutAdapterDescriptor, type LayoutAdapterRegistration,
+import { createLayoutAdapterRegistry, layoutAdapterRegistry, type LayoutAgentResetAddress, type LayoutAdapterDescriptor, type LayoutAdapterRegistration,
   type LayoutAdapterRegistry, type LayoutAdapterRenderer, type LayoutApplyOptions, type LayoutDiagnostic,
   type LayoutState, type LayoutTarget, type McpContext, type McpDocument, type McpRendering } from 'agent-hands';
 
@@ -110,3 +110,21 @@ void applyLayout(extendedPlan, undefined, {stage: (_: LayoutChangeSet<'unregiste
 // @ts-expect-error Local adapters cannot register command hook formats.
 const withHooks: LayoutAdapterRegistration<'fixture'> = {...registration, descriptor: {...descriptor, hooks:{path:'hooks.json', preferences:false, registration:false}}};
 void withHooks;
+
+const resetAddress: LayoutAgentResetAddress = {path:'.fixture/reset.json',section:'settings',key:'agents'};
+const resetRegistration: LayoutAdapterRegistration<'fixture'> = {
+  descriptor: {...descriptor,agentResets:true,agentResetAddress:resetAddress},
+  load: () => ({...registration.load(),agentResets: names => ({
+    ...resetAddress,entry:{disabled:true},servers:Object.fromEntries(names.map(name => [name,{disabled:true}])),
+  })}),
+};
+const resetRegistry = createLayoutAdapterRegistry([resetRegistration]);
+const resetState: LayoutState<ExtendedTarget> = {target:'fixture',files:{},agentResets:['probe'],agentResetAddress:resetAddress};
+void applyLayout(planLayout(extendedInput,resetRegistry),readLayoutState(resetState,resetRegistry));
+
+// @ts-expect-error Local reset support requires a declared address.
+const unspecifiedAddress: LayoutAdapterRegistration<'fixture'> = {...registration,descriptor:{...descriptor,agentResets:true}};
+// @ts-expect-error An adapter without reset support cannot claim an address.
+const unsupportedAddress: LayoutAdapterRegistration<'fixture'> = {...registration,descriptor:{...descriptor,agentResetAddress:resetAddress}};
+void unspecifiedAddress;
+void unsupportedAddress;

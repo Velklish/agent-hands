@@ -19,7 +19,9 @@ one descriptor with lazy loaders for its implementations.
 
 A single registry exposes each target's descriptor and loads only the implementation selected for
 an operation. Plans retain their registry for application. Receipt decoding reads descriptors
-without loading implementations and keeps the existing receipt fields.
+without loading implementations. A local reset claim binds its document path, section and key
+in both the descriptor and the receipt. OpenCode uses its established address for historical
+receipts.
 
 ## Consequences
 

@@ -262,7 +262,8 @@ test('a local adapter plans, applies and reads receipts with every built-in impl
     const wrongPath = createLayoutAdapterRegistry([{...registration,descriptor:{...descriptor,configPath:'.fixture/other.json'}}]);
     assert.throws(() => planLayout({...empty,mcp:{mode:'replace'}},wrongPath), /MCP rendering does not match layout descriptor/);
     assert.deepEqual(planLayout({...empty,mcp:{mode:'replace',emitEmpty:true}},registry).files.map(file => file.path),[path]);
-    const badResets = createLayoutAdapterRegistry([{...registration,descriptor:{...descriptor,agentResets:true}}]);
+    const badResets = createLayoutAdapterRegistry([{...registration,
+      descriptor:{...descriptor,agentResets:true,agentResetAddress:{path:'.fixture/reset.json',key:'agents'}}}]);
     assert.throws(() => planLayout(empty,badResets), /Layout renderer does not match descriptor/);
     const before = readdirSync(root);
     const plan = planLayout({...empty,servers:[{name:'tool',definition:{command:'node'}}],
@@ -418,9 +419,10 @@ test('local reset documents stay independent and cannot claim another adapter ou
   const first = path.join(dir,'first'), second = path.join(dir,'second');
   fs.mkdirSync(first);
   fs.mkdirSync(second);
-  const descriptor = {...localDescriptor,agentResets:true};
   const resetPath = '.fixture/reset.json';
-  const reset = {path:resetPath,key:'agents',entry:{disabled:true},servers:{}};
+  const address = {path:resetPath,key:'agents'};
+  const descriptor = {...localDescriptor,agentResets:true,agentResetAddress:address};
+  const reset = {...address,entry:{disabled:true},servers:{}};
   const registry = createLayoutAdapterRegistry([{descriptor,load:() => ({
     ...localRegistration().load(),
     agentResets(names) {
@@ -434,10 +436,17 @@ test('local reset documents stay independent and cannot claim another adapter ou
   const right = planLayout(selection(second,'two'),registry);
   for (const other of ['.opencode/opencode.json','.cursor/hooks.json','.cursor/mcp.json',descriptor.configPath]) {
     reset.path = other;
-    assert.throws(() => planLayout(selection(second,'fixture'),registry), /Overlapping layout output|Output collision/);
+    assert.throws(() => planLayout(selection(second,'fixture'),registry), /Agent reset rendering does not match/);
   }
   assert.deepEqual(snapshot(first),{});
   assert.deepEqual(snapshot(second),{});
+  reset.path = resetPath;
+  for (const mismatch of [{section:'other'},{key:'entries'}]) {
+    Object.assign(reset,mismatch);
+    assert.throws(() => planLayout(selection(second,'fixture'),registry), /Agent reset rendering does not match/);
+    delete reset.section;
+    reset.key = address.key;
+  }
   const applied = [];
   for (const [root,plan,name] of [[second,right,'two'],[first,left,'one']]) {
     const result = await applyLayout(plan);
@@ -446,9 +455,150 @@ test('local reset documents stay independent and cannot claim another adapter ou
     assert.deepEqual(JSON.parse(fs.readFileSync(path.join(root,resetPath),'utf8')),{agents:{[name]:{disabled:true}}});
   }
 
-  reset.path = '.opencode/opencode.json';
+  reset.path = resetPath;
   const prune = planLayout(input(first,'fixture'),registry);
+  reset.path = '.fixture/another.json';
+  const neighbor = put(first,reset.path,JSON.stringify({agents:{one:{disabled:true}}}));
   const before = snapshot(first);
-  await assert.rejects(applyLayout(prune,applied[1]), /Overlapping layout output/);
+  await applyLayout(prune,applied[1],{stage:changes => {
+    assert.deepEqual(changes.writes.map(file => file.path),[resetPath]);
+  }});
   assert.deepEqual(snapshot(first),before);
+  await applyLayout(prune,applied[1]);
+  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(first,resetPath),'utf8')),{});
+  assert.deepEqual(JSON.parse(fs.readFileSync(neighbor,'utf8')),{agents:{one:{disabled:true}}});
+});
+
+function resetRegistration(address, overrides = {}) {
+  const ordinary = localRegistration(overrides);
+  return {...ordinary, descriptor:{...ordinary.descriptor,agentResets:true,agentResetAddress:address}, load:() => ({
+    ...ordinary.load(),
+    agentResets(names) {
+      const entry = {disabled:true};
+      return {...address,entry,servers:Object.fromEntries(names.map(name => [name,entry]))};
+    },
+  })};
+}
+
+test('targetless historical reset ownership applies only at the OpenCode address', async t => {
+  const dir = workspaceFixture(t), root = path.join(dir,'workspace');
+  const nativePath = '.opencode/opencode.json', localPath = '.fixture/reset.json';
+  const original = JSON.stringify({agents:{probe:{disabled:true}},profile:'untouched'});
+  const native = put(root,nativePath,original), local = put(root,localPath,original);
+  const legacy = {files:{},agentResets:['probe']};
+  const receipt = put(dir,'legacy.json',JSON.stringify(legacy));
+  const registry = createLayoutAdapterRegistry([resetRegistration({path:localPath,key:'agents'})]);
+
+  const decoded = readLayoutState(JSON.parse(fs.readFileSync(receipt,'utf8')),registry);
+  const before = snapshot(dir);
+  await assert.rejects(applyLayout(planLayout(input(root,'fixture'),registry),decoded,{
+    stage:() => assert.fail('Unexpected staging for a targetless receipt'),
+  }),/Unproven agent reset address/);
+  assert.deepEqual(snapshot(dir),before);
+
+  const retired = await applyLayout(planLayout(input(root,'opencode'),registry),decoded);
+  assert.deepEqual(JSON.parse(fs.readFileSync(native,'utf8')),{profile:'untouched'});
+  assert.equal(fs.readFileSync(local,'utf8'),original);
+  assert.equal(fs.readFileSync(receipt,'utf8'),JSON.stringify(legacy));
+  assert.deepEqual(retired.state.agentResets,[]);
+  assert.equal(Object.hasOwn(retired.state,'agentResetAddress'),false);
+});
+
+test('a recreated registry verifies reset path section and key before allowing cleanup', async t => {
+  const dir = workspaceFixture(t), root = path.join(dir,'workspace');
+  fs.mkdirSync(root);
+  const address = {path:'.fixture/reset.json',section:'settings',key:'agents'};
+  const neighbor = put(root,'.fixture/other.json',JSON.stringify({settings:{agents:{probe:{disabled:true}}}}));
+  const registryFor = location => createLayoutAdapterRegistry([resetRegistration(location)]);
+  const selection = input(root,'fixture',{scope:'mcp',mcp:{resetInheritedAgents:true},
+    subagents:[{name:'probe',description:'Agent',prompt:'Fixture'}]});
+  const first = await applyLayout(planLayout(selection,registryFor(address)));
+  assert.deepEqual(first.state.agentResetAddress,address);
+  const receipt = put(dir,'state.json',JSON.stringify(first.state));
+  const saved = () => JSON.parse(fs.readFileSync(receipt,'utf8'));
+  const before = snapshot(dir);
+  for (const mismatch of [{path:'.fixture/other.json'},{section:'other'},{key:'entries'}]) {
+    const changed = registryFor({...address,...mismatch});
+    assert.throws(() => readLayoutState(saved(),changed), /Agent reset address does not match/);
+    await assert.rejects(applyLayout(planLayout(input(root,'fixture'),changed),saved()), /Agent reset address does not match/);
+    assert.deepEqual(snapshot(dir),before);
+  }
+  const recreated = registryFor(address);
+  const prune = planLayout(input(root,'fixture'),recreated);
+  const {agentResetAddress: _, ...unproven} = saved();
+  await assert.rejects(applyLayout(prune,unproven,{stage:() => assert.fail('Unexpected staging')}), /Unproven agent reset address/);
+  assert.deepEqual(snapshot(dir),before);
+  const result = await applyLayout(prune,readLayoutState(saved(),recreated));
+  assert.deepEqual(result.state.agentResets,[]);
+  assert.deepEqual(result.state.agentResetAddress,address);
+  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(root,address.path),'utf8')),{settings:{}});
+  assert.deepEqual(JSON.parse(fs.readFileSync(neighbor,'utf8')),{settings:{agents:{probe:{disabled:true}}}});
+  assert.deepEqual(saved(),first.state);
+});
+
+test('reset paths participate in registry collisions before either renderer loads', t => {
+  const dir = workspaceFixture(t);
+  put(dir,'reset-a.json','{"keep":"first"}');
+  put(dir,'reset-b.json','{"keep":"second"}');
+  const before = snapshot(dir);
+  const left = resetRegistration({path:'reset-a.json',section:'settings',key:'agents'});
+  const distinct = {target:'other',skillsDir:'.other/skills',agentsDir:'.other/agents',configPath:'.other/mcp.json'};
+  const neverLoad = registration => ({...registration,load:() => assert.fail('Unexpected renderer load')});
+  for (const path of ['reset-a.json','RESET-A.JSON','reset-a.json/other','reset-a.json/other/nested']) {
+    const right = resetRegistration({path,section:'other',key:'agents'},distinct);
+    for (const pair of [[left,right],[right,left]]) {
+      assert.throws(() => createLayoutAdapterRegistry(pair.map(neverLoad)), /Overlapping layout output/);
+    }
+  }
+  for (const path of ['.fixture/agents/sub.json','.fixture/mcp.json','.opencode/opencode.json']) {
+    assert.throws(() => createLayoutAdapterRegistry([neverLoad(resetRegistration({path,key:'agents'}))]),/Overlapping layout output/);
+  }
+  for (const bad of [{path:'../reset.json',key:'agents'},{path:'reset.json',section:'__proto__',key:'agents'},
+    {path:'reset.json',key:'constructor'}]) {
+    assert.throws(() => createLayoutAdapterRegistry([neverLoad(resetRegistration(bad))]),/Invalid agent reset address/);
+  }
+  assert.equal(createLayoutAdapterRegistry([left,resetRegistration({path:'reset-b.json',key:'agents'},distinct)]
+    .map(neverLoad)).get('other').agentResetAddress.path,'reset-b.json');
+  assert.deepEqual(snapshot(dir),before);
+});
+
+test('nested reset apply and cleanup preserve the top-level agents and neighboring document', async t => {
+  const root = workspaceFixture(t);
+  const address = {path:'reset-a.json',section:'settings',key:'agents'};
+  const first = {agents:{probe:{disabled:true}},settings:{agents:{foreign:{disabled:true}},other:1}};
+  const file = put(root,address.path,JSON.stringify(first));
+  const neighbor = put(root,'reset-b.json',JSON.stringify(first));
+  const savedNeighbor = fs.readFileSync(neighbor);
+  const registry = createLayoutAdapterRegistry([resetRegistration(address)]);
+  const selection = input(root,'fixture',{scope:'mcp',mcp:{resetInheritedAgents:true},
+    subagents:[{name:'probe',description:'Agent',prompt:'Fixture'}]});
+  const added = await applyLayout(planLayout(selection,registry));
+  assert.deepEqual(JSON.parse(fs.readFileSync(file,'utf8')),{...first,settings:{...first.settings,
+    agents:{...first.settings.agents,probe:{disabled:true}}}});
+  assert.deepEqual(added.state.agentResetAddress,address);
+  const retired = await applyLayout(planLayout(input(root,'fixture'),registry),added.state);
+  assert.deepEqual(retired.state.agentResets,[]);
+  assert.deepEqual(JSON.parse(fs.readFileSync(file,'utf8')),first);
+  assert.deepEqual(fs.readFileSync(neighbor),savedNeighbor);
+});
+
+test('reset writes refuse hard links and symbolic links to neighboring files', async t => {
+  const root = workspaceFixture(t);
+  const address = {path:'reset.json',key:'agents'};
+  const destination = path.join(root,address.path);
+  const neighbor = put(root,'neighbor.json','{"keep":"neighbor"}');
+  const registry = createLayoutAdapterRegistry([resetRegistration(address)]);
+  const plan = planLayout(input(root,'fixture',{scope:'mcp',mcp:{resetInheritedAgents:true},
+    subagents:[{name:'probe',description:'Agent',prompt:'Fixture'}]}),registry);
+  fs.linkSync(neighbor,destination);
+  let before = snapshot(root);
+  await assert.rejects(applyLayout(plan,undefined,{stage:() => assert.fail('Unexpected staging')}), /Refusing hard-linked output/);
+  assert.deepEqual(snapshot(root),before);
+  if (process.platform !== 'win32') {
+    fs.unlinkSync(destination);
+    fs.symlinkSync(neighbor,destination);
+    before = snapshot(root);
+    await assert.rejects(applyLayout(plan,undefined,{stage:() => assert.fail('Unexpected staging')}), /Refusing linked output/);
+    assert.deepEqual(snapshot(root),before);
+  }
 });
