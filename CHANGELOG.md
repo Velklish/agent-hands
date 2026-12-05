@@ -2,7 +2,7 @@
 
 ## 0.3.0
 
-- Refuse an OpenCode project `oauth` setting instead of omitting it. The pinned schema allows `oauth: false`, and the project definition has no such field.
+- Refuse an OpenCode project `oauth` setting before a broken transport is skipped, including a report-mode plan that also contains a valid server. The rule lives on the OpenCode adapter. A strict timeout is refused; report mode still omits an inexact timeout and continues.
 - Report interrupted GitLab response body reads as network failures.
 - Inspect the Claude Code registry snapshot once during registration planning and cover the apply-time version check with an offline executable.
 - Verify callback shifts and unchanged retries through the public hook batch API, including batches with an unchanged target.

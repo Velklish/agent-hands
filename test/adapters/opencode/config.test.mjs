@@ -91,25 +91,77 @@ import {createHash} from 'node:crypto';
 import {readFileSync} from 'node:fs';
 import {planLayout} from '../../../dist/layout/plan.js';import {parse as yaml} from 'yaml';import {input,scratch} from '../../fixtures.mjs';
 const pinned = new URL('./fixtures/opencode-v2.0.20/', import.meta.url);
-test('OpenCode 2.0.20 schema excerpts pin nested servers, positive execution timeout, and oauth false', () => {
+const stringMap = (value) => !!value && typeof value === 'object' && !Array.isArray(value) && Object.values(value).every(entry => typeof entry === 'string');
+test('OpenCode 2.0.20 schema accepts the full project document and rejects a flat map and a zero timeout', t => {
   const {assets} = JSON.parse(readFileSync(new URL('sources.json', pinned), 'utf8'));
-  for (const file of ['positive-int.ts', 'mcp-remote.ts', 'mcp-info.ts']) {
+  for (const file of ['positive-int.ts', 'mcp-timeout.ts', 'mcp-local.ts', 'mcp-remote.ts', 'mcp-info.ts']) {
     const bytes = readFileSync(new URL(file, pinned));
     assert.equal(createHash('sha256').update(bytes).digest('hex'), assets[file].fixtureSha256, file);
   }
   const remote = readFileSync(new URL('mcp-remote.ts', pinned), 'utf8');
+  const local = readFileSync(new URL('mcp-local.ts', pinned), 'utf8');
   const info = readFileSync(new URL('mcp-info.ts', pinned), 'utf8');
   const positive = readFileSync(new URL('positive-int.ts', pinned), 'utf8');
-  assert.match(positive, /Schema\.isGreaterThan\(0\)/);
+  const timeout = readFileSync(new URL('mcp-timeout.ts', pinned), 'utf8');
+  const bound = Number(/Schema\.isGreaterThan\((\d+)\)/.exec(positive)[1]);
+  assert.match(timeout, /execution:\s*PositiveInt/);
   assert.match(info, /servers: Schema\.Record/);
+  assert.match(local, /Schema\.Literal\("local"\)/);
+  assert.match(local, /command: Schema\.String\.pipe\(Schema\.Array\)/);
   assert.match(remote, /Schema\.Literal\("remote"\)/);
   assert.match(remote, /Schema\.Literal\(false\)/);
-  assert.match(remote, /timeout: TimeoutConfig/);
-  const rendered = JSON.parse(renderOpencodeConfig({
-    'ah-pb-fixture': {command:'node', args:['server.mjs'], tool_timeout_sec:1.5, oauth:false},
-  }).text);
-  assert.equal(rendered.mcp.servers['ah-pb-fixture'].timeout.execution, 1500);
-  assert.equal('oauth' in rendered.mcp.servers['ah-pb-fixture'], false);
+  const positiveInt = (value) => Number.isInteger(value) && value > bound;
+  const timeoutOk = (value) => {
+    if (value === undefined) return true;
+    if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
+    const allowed = new Set(['startup', 'catalog', 'execution']);
+    return Object.keys(value).every(key => allowed.has(key)) && Object.values(value).every(positiveInt);
+  };
+  const serverOk = (server) => {
+    if (!server || typeof server !== 'object' || Array.isArray(server)) return false;
+    const keys = Object.keys(server);
+    if (server.type === 'local') {
+      const allowed = new Set(['type', 'command', 'environment', 'timeout']);
+      return keys.every(key => allowed.has(key))
+        && Array.isArray(server.command) && server.command.every(part => typeof part === 'string')
+        && (server.environment === undefined || stringMap(server.environment))
+        && timeoutOk(server.timeout);
+    }
+    if (server.type === 'remote') {
+      const allowed = new Set(['type', 'url', 'headers', 'oauth', 'timeout']);
+      return keys.every(key => allowed.has(key))
+        && typeof server.url === 'string'
+        && (server.headers === undefined || stringMap(server.headers))
+        && (server.oauth === undefined || server.oauth === false)
+        && timeoutOk(server.timeout);
+    }
+    return false;
+  };
+  const projectOk = (doc) => {
+    if (!doc || typeof doc !== 'object' || Array.isArray(doc)) return false;
+    if (Object.keys(doc).some(key => key !== '$schema' && key !== 'mcp')) return false;
+    const mcp = doc.mcp;
+    if (!mcp || typeof mcp !== 'object' || Array.isArray(mcp)) return false;
+    if (Object.keys(mcp).some(key => key !== 'timeout' && key !== 'servers')) return false;
+    if (!mcp.servers || typeof mcp.servers !== 'object' || Array.isArray(mcp.servers)) return false;
+    return timeoutOk(mcp.timeout) && Object.values(mcp.servers).every(serverOk);
+  };
+  const plan = planLayout(input(scratch(t), 'opencode', {servers:[
+    {name:'local-tool', definition:{command:'node', args:['server.mjs'], env:{TOKEN:'1'}, tool_timeout_sec:1.5}},
+    {name:'remote-tool', definition:{url:'https://example.test/mcp', headers:{Authorization:'Bearer'}, tool_timeout_sec:2}},
+  ]}));
+  const doc = JSON.parse(plan.files.find(file => file.path === 'opencode.json').content);
+  assert.equal(projectOk(doc), true);
+  assert.deepEqual(doc, {
+    $schema:'https://opencode.ai/config.json',
+    mcp:{servers:{
+      'local-tool':{type:'local', command:['node','server.mjs'], environment:{TOKEN:'1'}, timeout:{execution:1500}},
+      'remote-tool':{type:'remote', url:'https://example.test/mcp', headers:{Authorization:'Bearer'}, timeout:{execution:2000}},
+    }},
+  });
+  assert.equal(projectOk({mcp:{'flat-auth':{type:'local', command:['node']}}}), false);
+  assert.equal(projectOk({mcp:{servers:{tool:{type:'local', command:['node'], timeout:{execution:0}}}}}), false);
+  assert.equal(projectOk({mcp:{servers:[]}}), false);
   assert.deepEqual(renderOpencodeConfig({
     'ah-pb-fixture': {command:'node', args:['server.mjs'], tool_timeout_sec:1.5, oauth:false},
   }).dropped, [{name:'ah-pb-fixture', keys:['oauth']}]);

@@ -51,7 +51,9 @@ the target, path, issue and relevant server or field without its value. Malforme
 edited owned entries still refuse the operation. `LayoutMcpError.diagnostic` carries details
 for refusals that can be presented by the caller. JSON targets retain JSON-compatible source
 settings in report mode. Native adapters report fields they cannot represent. Codex refuses an
-invalid timeout; OpenCode reports and omits a timeout that cannot be expressed exactly.
+invalid timeout. OpenCode report mode reports and omits a timeout that cannot be expressed exactly.
+A strict plan rejects a non-positive timeout while reading the definition, and the adapter refuses
+a positive timeout that is not a whole number of milliseconds.
 
 Use `mcp.placeholders: 'literal'` for definitions that are already prepared; specify
 `placeholders` on an individual server entry to override the selection default. Literal definitions
@@ -72,22 +74,28 @@ The OpenCode project file is `opencode.json`. Owned servers live under `mcp.serv
 under `mcp`. A local server is `type: "local"` with a command array and an optional `environment`
 map. A remote server is `type: "remote"` with a URL and optional string headers. `type: "sse"` is
 not a project transport. A positive `tool_timeout_sec` with at most three decimal places becomes
-`timeout.execution` in whole milliseconds. A missing timeout is omitted. A timeout that is not a
-positive finite number, or that cannot be represented as whole milliseconds, is omitted and
-reported. The same receipt still matches a previously stored server that had no timeout. Merging a
-project file keeps unrelated keys, including a foreign server, a foreign `mcp.timeout`, and other
+`timeout.execution` in whole milliseconds. A missing timeout is omitted in both modes and is not an
+error. With `mcp.compatibility: 'report'`, a timeout that is not a positive finite number, or that
+cannot be represented as whole milliseconds, is omitted and reported, and the rest of the plan
+continues. A strict plan rejects `tool_timeout_sec: 0` and any other non-positive timeout while
+reading the definition. A strict plan also refuses a positive timeout that is not a whole number
+of milliseconds, such as `0.0005`, before a file is written. The same receipt still matches a
+previously stored server that had no timeout. Merging a project file keeps unrelated keys,
+including a foreign server, a foreign `mcp.timeout`, and other
 top-level fields. A document that is not JSON, or whose server map is not an object, is refused
 and left unchanged.
 
 The pinned OpenCode schema names `mcp.servers`, a positive `timeout.execution`, and `oauth: false`
 on a remote server. The project definition has no `oauth` field. Passing one is refused before a
-file is written, including when compatibility is `report`. Omitting the field is not a request to
-disable OAuth. This package does not write the process entries `OPENCODE_CONFIG` and
-`OPENCODE_CONFIG_CONTENT`. Those are separate from `opencode.json`. A launcher that shares one
+file is written, including when compatibility is `report` and the same plan contains a valid
+server. The check runs before a server with no command or URL is skipped. Omitting the field is
+not a request to disable OAuth. This package does not write the process entries `OPENCODE_CONFIG`
+and `OPENCODE_CONFIG_CONTENT`. Those are separate from `opencode.json`. A launcher that shares one
 local server across the project file and those process entries keeps the same command and
-distinguishes the three inputs by where the document was read. The tagged source archive does
-not include a client binary, so this package does not demonstrate loading, discovery, a tool
-call, timeout enforcement, or OAuth.
+distinguishes the three inputs by where the document was read. The shared local server used as
+evidence is `test/adapters/opencode/fixtures/ah-pb-fixture.mjs`. It answers `ping` with `pong`.
+The tagged source archive does not include a client binary, so this package does not demonstrate
+loading, discovery, a tool call, timeout enforcement, or OAuth by that client.
 
 For ownership migration, `plan.mcpFingerprints` exposes native key hashes, not native records.
 Compute legacy fingerprints from the previous source definitions, never by modifying the

@@ -215,6 +215,7 @@ function prepareCompatibleServer(raw, adapter, report) {
     sourceLabel(raw.source);
     const value = raw.definition;
     const doc = fields(value, 'definition', object(value) ? Object.keys(value) : []);
+    adapter.reviewServer?.(name, doc, report);
     if (adapter.preservesServerSettings) {
         return Object.fromEntries(Object.entries(doc).filter(([, value]) => value !== undefined).map(([key, value]) => [key, jsonData(value)]));
     }
@@ -236,9 +237,6 @@ function prepareCompatibleServer(raw, adapter, report) {
             continue;
         else if (serverFields.includes(key))
             known[key] = value;
-        else if (adapter.target === 'opencode' && key === 'oauth') {
-            report({ code: 'unsupported-fields', server: name, keys: ['oauth'], reason: 'no project field' }, `${name}: oauth is not a project field`, true);
-        }
         else
             dropped.push(key);
     }

@@ -1,0 +1,12 @@
+{
+  "name": "ah-pb-fixture",
+  "server": "ah-pb-fixture.mjs",
+  "tool": "ping",
+  "result": "pong",
+  "protocolVersion": "2025-11-25",
+  "entries": {
+    "project": "opencode.json",
+    "OPENCODE_CONFIG": "path",
+    "OPENCODE_CONFIG_CONTENT": "json"
+  }
+}

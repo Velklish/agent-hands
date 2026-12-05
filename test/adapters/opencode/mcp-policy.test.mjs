@@ -1,8 +1,13 @@
 import assert from 'node:assert/strict';
+import {spawn} from 'node:child_process';
 import fs from 'node:fs';
+import path from 'node:path';
 import test from 'node:test';
+import {fileURLToPath} from 'node:url';
 import {applyLayout,LayoutMcpError,planLayout} from 'agent-hands';
 import {input,put,scratch} from '../../fixtures.mjs';
+const fixture = fileURLToPath(new URL('./fixtures/ah-pb-fixture.mjs', import.meta.url));
+const marker = JSON.parse(fs.readFileSync(new URL('./fixtures/ah-pb-fixture.json', import.meta.url), 'utf8'));
 
 test('OpenCode compatibility plans preserve literals, convert native placeholders, and omit invalid timeout without rounding',t=>{
   const root=scratch(t);
@@ -72,17 +77,17 @@ test('OpenCode stages root MCP and nested inherited resets together without adop
 
 test('OpenCode project file uses nested servers and keeps an old receipt beside foreign keys',async t=>{
   const root=scratch(t), rel='opencode.json';
-  const servers=[{name:'ah-pb-fixture',definition:{command:'node',args:['server.mjs'],tool_timeout_sec:1.5}}];
+  const servers=[{name:'ah-pb-fixture',definition:{command:process.execPath,args:[fixture],tool_timeout_sec:1.5}}];
   const plan=planLayout(input(root,'opencode',{scope:'mcp',mcp:{compatibility:'report',removeEmpty:'keep'},servers}));
   const preview=JSON.parse(plan.files[0].content);
-  assert.deepEqual(preview.mcp.servers['ah-pb-fixture'],{type:'local',command:['node','server.mjs'],timeout:{execution:1500}});
+  assert.deepEqual(preview.mcp.servers['ah-pb-fixture'],{type:'local',command:[process.execPath,fixture],timeout:{execution:1500}});
   assert.equal('oauth' in preview.mcp.servers['ah-pb-fixture'],false);
   const missing=JSON.parse(planLayout(input(root,'opencode',{servers:[{name:'ah-pb-fixture',definition:{command:'node'}}]})).files[0].content);
   assert.equal('timeout' in missing.mcp.servers['ah-pb-fixture'],false);
   const previous={target:'opencode',files:{},serverKeys:{[rel]:plan.mcpFingerprints.legacy}};
   const existing={
     $schema:'https://opencode.ai/config.json',model:'kept',
-    mcp:{timeout:{execution:999},servers:{foreign:{type:'local',command:['keep']},'ah-pb-fixture':{type:'local',command:['node','server.mjs']}}},
+    mcp:{timeout:{execution:999},servers:{foreign:{type:'local',command:['keep']},'ah-pb-fixture':{type:'local',command:[process.execPath,fixture]}}},
   };
   const file=put(root,rel,JSON.stringify(existing)+'\n');
   await applyLayout(plan,previous);
@@ -109,4 +114,79 @@ test('OpenCode refuses oauth, a bad transport, and a damaged document before cha
   fs.writeFileSync(file,listed);
   await assert.rejects(applyLayout(planLayout(input(root,'opencode',{servers:[{name:'ah-pb-fixture',definition:{command:'node'}}]})),undefined,{stage:()=>assert.fail()}),e=>e instanceof LayoutMcpError && e.diagnostic.code==='invalid-document');
   assert.equal(fs.readFileSync(file,'utf8'),listed);
+});
+
+test('OpenCode checks oauth before skipping a server that has no transport', t => {
+  const root = scratch(t);
+  const servers = [
+    {name:'ah-pb-fixture', definition:{command:'node', args:['kept.mjs']}},
+    {name:'oauth-only', definition:{oauth:false}},
+  ];
+  const refuse = (error) => error instanceof LayoutMcpError && error.diagnostic.code === 'unsupported-fields' && error.diagnostic.server === 'oauth-only' && error.diagnostic.reason === 'no project field';
+  assert.throws(() => planLayout(input(root,'opencode',{mcp:{compatibility:'report'}, servers})), refuse);
+  assert.equal(fs.existsSync(path.join(root,'opencode.json')), false);
+  assert.throws(() => planLayout(input(root,'opencode',{servers})), /Unknown definition field: oauth/);
+  assert.equal(fs.existsSync(path.join(root,'opencode.json')), false);
+});
+
+test('OpenCode strict timeout is a refusal and report mode omits it', t => {
+  const root = scratch(t);
+  assert.throws(() => planLayout(input(root,'opencode',{servers:[{name:'tool',definition:{command:'node',tool_timeout_sec:0}}]})), /Invalid tool_timeout_sec for tool/);
+  assert.throws(() => planLayout(input(root,'opencode',{servers:[{name:'tool',definition:{command:'node',tool_timeout_sec:0.0005}}]})), error => error instanceof LayoutMcpError && error.diagnostic.code === 'invalid-timeout' && error.diagnostic.server === 'tool');
+  const plan = planLayout(input(root,'opencode',{mcp:{compatibility:'report'}, servers:[
+    {name:'zero', definition:{command:'node', tool_timeout_sec:0}},
+    {name:'fine', definition:{command:'node', tool_timeout_sec:1}},
+  ]}));
+  const servers = JSON.parse(plan.files[0].content).mcp.servers;
+  assert.equal('timeout' in servers.zero, false);
+  assert.equal(servers.fine.timeout.execution, 1000);
+  assert.equal(plan.diagnostics.some(issue => issue.code === 'invalid-timeout' && issue.server === 'zero'), true);
+  const missing = planLayout(input(root,'opencode',{servers:[{name:'tool',definition:{command:'node'}}]}));
+  assert.equal(missing.diagnostics.length, 0);
+  assert.equal('timeout' in JSON.parse(missing.files[0].content).mcp.servers.tool, false);
+});
+
+test('the shared MCP fixture answers ping and is named by three separate inputs', async t => {
+  const lines = await new Promise((resolve, reject) => {
+    const child = spawn(process.execPath, [fixture], {stdio:['pipe','pipe','pipe']});
+    const messages = [];
+    let buffer = '';
+    const timer = setTimeout(() => { child.kill(); reject(new Error('fixture timed out')); }, 3000);
+    child.stdout.on('data', (chunk) => {
+      buffer += chunk;
+      let newline;
+      while ((newline = buffer.indexOf('\n')) >= 0) {
+        messages.push(JSON.parse(buffer.slice(0, newline)));
+        buffer = buffer.slice(newline + 1);
+      }
+    });
+    child.on('error', reject);
+    const send = (message) => child.stdin.write(`${JSON.stringify(message)}\n`);
+    send({jsonrpc:'2.0', id:1, method:'initialize', params:{protocolVersion:marker.protocolVersion, capabilities:{}, clientInfo:{name:'ah-105', version:'0'}}});
+    send({jsonrpc:'2.0', method:'notifications/initialized'});
+    send({jsonrpc:'2.0', id:2, method:'tools/list', params:{}});
+    send({jsonrpc:'2.0', id:3, method:'tools/call', params:{name:marker.tool, arguments:{}}});
+    child.stdin.end();
+    child.on('close', () => { clearTimeout(timer); resolve(messages); });
+  });
+  assert.equal(lines.find(message => message.id === 1).result.protocolVersion, marker.protocolVersion);
+  assert.equal(lines.find(message => message.id === 2).result.tools[0].name, marker.tool);
+  assert.equal(lines.find(message => message.id === 3).result.content[0].text, marker.result);
+  const root = scratch(t);
+  const plan = planLayout(input(root,'opencode',{servers:[{name:marker.name, definition:{command:process.execPath, args:[fixture], tool_timeout_sec:1.5}}]}));
+  await applyLayout(plan);
+  const projectPath = path.join(root, marker.entries.project);
+  const project = JSON.parse(fs.readFileSync(projectPath, 'utf8'));
+  const native = project.mcp.servers[marker.name];
+  assert.deepEqual(native.command, [process.execPath, fixture]);
+  const runtimePath = path.join(root, 'runtime.json');
+  fs.writeFileSync(runtimePath, `${JSON.stringify({$schema:project.$schema, mcp:{servers:{[marker.name]:native}}})}\n`);
+  const overlay = JSON.stringify({mcp:{servers:{[marker.name]:native}}});
+  assert.equal(marker.entries.OPENCODE_CONFIG, 'path');
+  assert.equal(marker.entries.OPENCODE_CONFIG_CONTENT, 'json');
+  assert.notEqual(projectPath, runtimePath);
+  assert.equal(path.basename(projectPath), 'opencode.json');
+  assert.deepEqual(JSON.parse(fs.readFileSync(runtimePath, 'utf8')).mcp.servers[marker.name].command, native.command);
+  assert.deepEqual(JSON.parse(overlay).mcp.servers[marker.name].command, native.command);
+  assert.equal(overlay.startsWith('{'), true);
 });

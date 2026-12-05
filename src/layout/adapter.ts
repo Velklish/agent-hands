@@ -26,6 +26,7 @@ export interface LayoutAdapter {
   preservesServerSettings?: boolean;
   reportsInvalidTimeout?: boolean;
   acceptsMcpReference?: boolean;
+  reviewServer?(name: string, definition: Record<string, unknown>, report: McpContext['report']): void;
   renderAgent(agent: AgentDefinition): string;
   renderMcp(servers: Record<string, unknown>, context: McpContext): McpRendering;
   agentResets?(names: readonly string[]): McpDocument & {entry:unknown};

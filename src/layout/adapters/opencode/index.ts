@@ -28,6 +28,11 @@ const path = mergedMcpPath.opencode;
 export const adapter: LayoutAdapter = {
   target, skillsDir: '.opencode/skills', agentsDir: '.opencode/agents', ext: 'md',
   renderAgent: transpileOpencode, configPath: path, reportsInvalidTimeout: true,
+  reviewServer(name, definition, report) {
+    if (definition.oauth !== undefined) {
+      report({code:'unsupported-fields',server:name,keys:['oauth'],reason:'no project field'}, `${name}: oauth is not a project field`, true);
+    }
+  },
   agentResets(names) {
     const entry = {disabled:true};
     return {path:'.opencode/opencode.json', key:'agents', entry, servers:Object.fromEntries(names.map(name=>[name,entry]))};

@@ -37,6 +37,20 @@
       "fixtureSha256": "564d153d73209f9c4f076b142f4d98a5afe88fef40c493e8763b4a2bdd670205",
       "excerpt": "PositiveInt is an integer greater than zero."
     },
+    "mcp-timeout.ts": {
+      "url": "https://raw.githubusercontent.com/anomalyco/opencode/84c9be93a56304a108f1a22df0c5d62c26d5b6ca/packages/schema/src/mcp.ts",
+      "sourceSha256": "7384a106655871e34a0a7dadc875b034cde0171f1193039a72d14168c0ca2a59",
+      "fixtureSha256": "773d705ba4a2676a54d402cd5d81823030d3c0b91348794e1abf4af6383f934c",
+      "lines": [7, 17],
+      "excerpt": "timeout.execution is PositiveInt."
+    },
+    "mcp-local.ts": {
+      "url": "https://raw.githubusercontent.com/anomalyco/opencode/84c9be93a56304a108f1a22df0c5d62c26d5b6ca/packages/schema/src/mcp.ts",
+      "sourceSha256": "7384a106655871e34a0a7dadc875b034cde0171f1193039a72d14168c0ca2a59",
+      "fixtureSha256": "adb3ba6d4bfd2cc9635697b453323537cd0f972cfd8340f71dd96ca42dc2a2bd",
+      "lines": [26, 39],
+      "excerpt": "A local server is type local with a string command array."
+    },
     "mcp-remote.ts": {
       "url": "https://raw.githubusercontent.com/anomalyco/opencode/84c9be93a56304a108f1a22df0c5d62c26d5b6ca/packages/schema/src/mcp.ts",
       "sourceSha256": "7384a106655871e34a0a7dadc875b034cde0171f1193039a72d14168c0ca2a59",

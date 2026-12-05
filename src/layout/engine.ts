@@ -235,6 +235,7 @@ function prepareCompatibleServer(raw: Record<string,unknown>, adapter: LayoutAda
   sourceLabel(raw.source);
   const value = raw.definition;
   const doc = fields(value,'definition',object(value) ? Object.keys(value) : []);
+  adapter.reviewServer?.(name, doc, report);
   if (adapter.preservesServerSettings) {
     return Object.fromEntries(Object.entries(doc).filter(([,value])=>value !== undefined).map(([key,value])=>[key,jsonData(value)]));
   }
@@ -252,9 +253,7 @@ function prepareCompatibleServer(raw: Record<string,unknown>, adapter: LayoutAda
       report({code:'invalid-timeout',server:name,field:key}, `${name}: invalid ${key}`, !adapter.reportsInvalidTimeout);
     } else if ((command && ['headers','http_headers_helper'].includes(key)) || (url && ['args','env'].includes(key))) continue;
     else if (serverFields.includes(key)) known[key] = value;
-    else if (adapter.target === 'opencode' && key === 'oauth') {
-      report({code:'unsupported-fields',server:name,keys:['oauth'],reason:'no project field'}, `${name}: oauth is not a project field`, true);
-    } else dropped.push(key);
+    else dropped.push(key);
   }
   if (dropped.length) report({code:'unsupported-fields',server:name,keys:dropped}, `${name}: unsupported fields ${dropped.join(', ')}`);
   const [,definition] = preparedServer({name,definition:known});
