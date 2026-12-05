@@ -4,7 +4,7 @@ import { isDeepStrictEqual } from 'node:util';
 import { tmpdir } from 'node:os';
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { applyLayout, parseLayout, planLayout } from 'agent-hands';
+import { applyLayout, parseLayout, planLayout, readLayoutState, planSharedMcpLayout, stageSharedMcpLayout, readSharedMcpState, SharedMcpLayoutError } from 'agent-hands';
 import { directoryLink } from '../dist/layout/fs.js';
 import { parse as parseToml } from 'smol-toml';
 function check(label, condition, detail) { test(label, () => assert.ok(condition, detail && String(detail))); }
@@ -227,3 +227,31 @@ for (const [target, configPath, agentExt] of [
     const removed = await applyLayout(empty, applied.state);
     check(`${target}: an empty apply removes the owned MCP output`, removed.removed.includes(configPath) && !existsSync(path.join(root, configPath)));
 }
+
+test('shared MCP validates its receipt and input independently of native layouts',async ()=>{
+    const root=fixtureRoot(box,'shared-'), servers=[
+        {name:'literal',placeholders:'literal',definition:{env:{value:'${LOCAL}'}}},
+        {name:'resolved',definition:{headers:{value:'${LOCAL}'}}},
+    ];
+    const receipt={version:1,target:'shared-mcp',created:false,serverKeys:{}};
+    const invalid=error=>error instanceof SharedMcpLayoutError && error.diagnostic.path==='.mcp.json' &&
+        error.diagnostic.code==='invalid-ownership';
+    for (const value of [null,{}, {...receipt,version:2}, {...receipt,created:1}, {...receipt,additional:true},
+        {...receipt,serverKeys:{example:'A'.repeat(64)}}, {...receipt,serverKeys:[]}, {...receipt,target:'claude'}]) {
+        assert.throws(()=>readSharedMcpState(value),invalid);
+    }
+    assert.throws(()=>readLayoutState(receipt),TypeError);
+    const input={root,servers,env:{LOCAL:'private-value'},mcp:{compatibility:'report'}};
+    for (const extra of [{target:'claude'}, {mcp:{mode:'replace'}}, {mcp:{unowned:'adopt-identical'}}, {env:{LOCAL:5}}]) {
+        assert.throws(()=>planSharedMcpLayout({...input,...extra}),error=>error instanceof SharedMcpLayoutError &&
+            !JSON.stringify(error.diagnostic).includes('private-value'));
+    }
+    const plan=planSharedMcpLayout(input);
+    await assert.rejects(stageSharedMcpLayout({...plan},{kind:'empty'}),SharedMcpLayoutError);
+    input.env.LOCAL='new-value';
+    const changes=await stageSharedMcpLayout(plan,{kind:'empty'});
+    assert.deepEqual(JSON.parse(changes.writes[0].content),{mcpServers:{
+        literal:{env:{value:'${LOCAL}'}},resolved:{headers:{value:'private-value'}},
+    }});
+    assert.deepEqual(changes.diagnostics,[]);
+});

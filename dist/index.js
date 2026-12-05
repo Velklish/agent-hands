@@ -1,5 +1,6 @@
 /// <reference types="node" preserve="true" />
 export { applyLayout, parseLayout, planLayout, readLayoutState, LayoutConflictError, LayoutMcpError } from './layout/plan.js';
+export { planSharedMcpLayout, stageSharedMcpLayout, readSharedMcpState, SharedMcpLayoutError } from './layout/shared-mcp.js';
 export { createOutputWriter, copyEntries } from './layout/writer.js';
 export { artifactGroup, artifactLayout } from './layout/artifacts.js';
 export { collectSkills, collectSharedDirs, parseFrontmatter, SHARED_DIR } from './layout/skills.js';

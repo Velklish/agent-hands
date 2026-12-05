@@ -40,6 +40,10 @@ Keep the state file in a trusted directory outside the workspace. Use one file p
 
 If writing or renaming the ownership record fails, `apply` rolls back file changes before returning the error. On POSIX, where private staging is available on the same filesystem, it moves empty parents back with their original permissions. For process interruptions, see [manual recovery](docs/reference/layout.md#recover-an-interrupted-cli-apply) before retrying.
 
+A caller that selects servers for several harnesses can manage the root `.mcp.json` through
+`planSharedMcpLayout` and `stageSharedMcpLayout`. Keep its receipt alongside the caller's layout
+state. See [shared MCP ownership](docs/reference/layout.md#shared-mcp-ownership) for migration from v0.3.0.
+
 ## Manage workspace hooks
 
 From a fresh consuming project, run the [bundled example](examples/hooks.mjs). It creates a sample workspace and a single configuration for Codex and Cursor.

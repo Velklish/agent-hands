@@ -132,9 +132,12 @@ for (const target of targets) test(`${target}: package root applies with all sib
   }
   const witness = path.join(dir,'selected-state.json');
   const script = put(dir,'apply.mjs',`
-    import {planLayout, applyLayout, readLayoutState} from 'agent-hands';
+    import {planLayout, applyLayout, readLayoutState, planSharedMcpLayout, stageSharedMcpLayout} from 'agent-hands';
     import assert from 'node:assert/strict';
     import {readFileSync,writeFileSync} from 'node:fs';
+    const shared = planSharedMcpLayout({root:${JSON.stringify(root)},servers:[]});
+    const staged = await stageSharedMcpLayout(shared,{kind:'empty'});
+    assert.deepEqual([staged.writes,staged.removes,staged.state.target],[[],[],'shared-mcp']);
     const prune = process.argv[2] === 'prune';
     const plan = planLayout(prune ? ${JSON.stringify(input(root,target))} : ${JSON.stringify(plan)});
     assert.deepEqual(plan.files.map(file => file.path).sort(), prune ? [] : ${JSON.stringify(expectedOwnFiles)}, 'unexpected planned paths');

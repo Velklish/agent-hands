@@ -105,6 +105,21 @@ export interface LayoutApplyOptions {
     publishOwnership?: (state: LayoutState) => void | Promise<void>;
 }
 export declare function prepare(value: unknown, select: (target: unknown) => LayoutAdapter): LayoutPlan;
+export declare function prepareServers(input: Record<string, unknown>, policy: LayoutMcpPolicy, compatible: (raw: Record<string, unknown>) => Record<string, unknown> | undefined, skip?: boolean): {
+    definitions: {
+        [k: string]: Record<string, unknown>;
+    };
+    resolved: {
+        [k: string]: Record<string, unknown>;
+    };
+    literal: Set<string>;
+};
+export declare function prepareJsonServer(raw: Record<string, unknown>): {
+    [k: string]: unknown;
+};
+export declare function readHashes(value: unknown): {
+    [k: string]: string;
+};
 export declare function readLayoutState(value: unknown): LayoutState;
 export declare function applyLayout(plan: LayoutPlan, previous?: LayoutState, options?: LayoutApplyOptions): Promise<LayoutResult>;
 export {};

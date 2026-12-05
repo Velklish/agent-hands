@@ -2,7 +2,8 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import test from 'node:test';
-import {applyLayout, LayoutMcpError, parseLayout, planLayout, readLayoutState} from 'agent-hands';
+import {applyLayout, LayoutMcpError, parseLayout, planLayout, readLayoutState,
+  planSharedMcpLayout, stageSharedMcpLayout, readSharedMcpState, SharedMcpLayoutError} from 'agent-hands';
 import {input,put,scratch} from './fixtures.mjs';
 import {Writer} from '../dist/layout/writer.js';
 
@@ -172,4 +173,138 @@ test('select and copy reject existing nonregular rules even when optional',t=>{
       }
     }
   }
+});
+
+test('shared MCP transfers only proven Claude keys and can retire them without a harness',async t=>{
+  const root=scratch(t), rel='.mcp.json', file=put(root,rel,'{"option":true,"mcpServers":{"mine":{"command":"manual"}}}');
+  const rule=put(root,'input.md','Selected rule');
+  const resource=await applyLayout(planLayout(input(root,'claude',{scope:'resources',rules:[rule]})));
+  const servers=[server('one'),server('two')];
+  const legacy=await applyLayout(planLayout(input(root,'claude',{scope:'mcp',servers})),resource.state);
+  const old=structuredClone(legacy.state), before=bytes(file);
+  const stage=(servers,previous)=>stageSharedMcpLayout(planSharedMcpLayout({root,servers}),previous);
+  const migration=await stage(servers,{kind:'legacy-claude',state:legacy.state});
+  assert.deepEqual(migration.state,{version:1,target:'shared-mcp',created:false,serverKeys:old.serverKeys[rel]});
+  assert.deepEqual(migration.remainingClaudeState,resource.state);
+  assert.deepEqual(legacy.state,old);
+  assert.deepEqual(migration.writes,[]);
+  assert.equal(bytes(file),before);
+  const previous={kind:'current',state:readSharedMcpState(JSON.parse(JSON.stringify(migration.state)))};
+  assert.deepEqual((await stage(servers,previous)).writes,[]);
+  const subset=await stage([server('two','updated')],previous);
+  subset.assertCurrent();
+  assert.equal(subset.writes[0].secure,true);
+  fs.writeFileSync(file,subset.writes[0].content);
+  const empty=await stage([],{kind:'current',state:subset.state});
+  assert.deepEqual(JSON.parse(empty.writes[0].content),{option:true,mcpServers:{mine:{command:'manual'}}});
+  assert.deepEqual(empty.state.serverKeys,{});
+});
+
+test('shared MCP refuses disputed receipts and edited keys even when report mode requests the disk value',async t=>{
+  const root=scratch(t), rel='.mcp.json', file=put(root,rel,'{"mcpServers":{"tool":{"command":"private-value"}}}');
+  const before=bytes(file), mode=fs.statSync(file).mode, servers=[server('tool','private-value')];
+  const plan=planSharedMcpLayout({root,servers,mcp:{compatibility:'report'}});
+  const hash='0'.repeat(64), stale={files:{},serverKeys:{[rel]:{tool:hash}}};
+  const current={version:1,target:'shared-mcp',created:true,serverKeys:{tool:hash}};
+  const cases=[
+    [{kind:'current',state:current},'edited-server'],
+    [{kind:'legacy-claude',state:stale},'edited-server'],
+    [{kind:'legacy-claude',state:{files:{}},unprovenNames:['tool']},'ownership-conflict'],
+    [{kind:'legacy-claude',state:{files:{[rel]:hash}}},'ownership-conflict'],
+    [{kind:'legacy-claude',state:{files:{['./'+rel]:hash}}},'ownership-conflict'],
+    [{kind:'legacy-claude',state:{files:{},target:'cursor'}},'ownership-conflict'],
+    [{kind:'legacy-claude',state:{files:{},target:'claude',serverKeys:{'opencode.json':{}}}},'invalid-ownership'],
+    [{kind:'empty',state:current},'invalid-ownership'],
+    [{kind:'current',state:current,legacy:stale},'invalid-ownership'],
+    [{kind:'empty'},'foreign-server'],
+  ];
+  for (const [previous,code] of cases) {
+    const receipt=structuredClone(previous);
+    await assert.rejects(stageSharedMcpLayout(plan,previous),sharedFailure(code));
+    assert.deepEqual(previous,receipt);
+    assert.equal(bytes(file),before);
+    assert.equal(fs.statSync(file).mode,mode);
+  }
+  const changes=await stageSharedMcpLayout(planSharedMcpLayout({root,servers,mcp:{unowned:'preserve'}}),{kind:'empty'});
+  assert.deepEqual(changes.writes,[]);
+  assert.deepEqual(changes.state,{version:1,target:'shared-mcp',created:false,serverKeys:{}});
+  assert.deepEqual(changes.diagnostics,[{code:'foreign-server',target:'shared-mcp',path:rel,server:'tool'}]);
+  const missing=await stageSharedMcpLayout(planSharedMcpLayout({root,servers:[]}),
+    {kind:'legacy-claude',state:{files:{},serverKeys:{[rel]:{gone:hash}}},unprovenNames:['also-gone']});
+  assert.deepEqual(missing.state,changes.state);
+  assert.deepEqual(missing.writes,[]);
+});
+
+function sharedFailure(code) {
+  return error=>error instanceof SharedMcpLayoutError && error.diagnostic.code===code &&
+    error.diagnostic.path==='.mcp.json' && error.diagnostic.target==='shared-mcp' &&
+    ![error.message,JSON.stringify(error.diagnostic)].some(text=>text.includes('private-value'));
+}
+
+test('shared MCP rejects malformed documents and detects path, bytes and mode drift before publication',async t=>{
+  const root=scratch(t), rel='.mcp.json', previous={kind:'empty'};
+  const plan=()=>planSharedMcpLayout({root,servers:[]});
+  const absent=plan(), file=put(root,rel,'{}');
+  await assert.rejects(stageSharedMcpLayout(absent,previous),sharedFailure('stale-output'));
+  for (const invalid of ['{"private-value":','null','[]','{"mcpServers":false}',
+    '{"x":0,"x":1}', '{"x":9007199254740993}', '{"x":1e400}']) {
+    fs.writeFileSync(file,invalid);
+    await assert.rejects(stageSharedMcpLayout(plan(),previous),sharedFailure('invalid-document'));
+    assert.equal(bytes(file),invalid);
+  }
+  fs.writeFileSync(file,'{}');
+  const changes=await stageSharedMcpLayout(plan(),previous);
+  fs.appendFileSync(file,' ');
+  assert.throws(changes.assertCurrent,sharedFailure('stale-output'));
+  if (process.platform!=='win32') {
+    const next=await stageSharedMcpLayout(plan(),previous);
+    fs.chmodSync(file,fs.statSync(file).mode ^ 0o100);
+    assert.throws(next.assertCurrent,sharedFailure('stale-output'));
+  }
+  const next=await stageSharedMcpLayout(plan(),previous);
+  fs.unlinkSync(file);
+  fs.symlinkSync(put(root,'foreign','private-value'),file,'file');
+  assert.throws(next.assertCurrent,sharedFailure('stale-output'));
+  assert.throws(plan,sharedFailure('invalid-document'));
+});
+
+test('shared MCP creation, empty emission and verified removal carry their own receipt',async t=>{
+  const root=scratch(t), file=path.join(root,'.mcp.json');
+  const stage=(servers,mcp,previous)=>stageSharedMcpLayout(planSharedMcpLayout({root,servers,mcp}),previous);
+  const first=await stage([],{emitEmpty:true},{kind:'empty'});
+  assert.equal(first.state.created,true);
+  fs.writeFileSync(file,first.writes[0].content);
+  const current={kind:'current',state:first.state};
+  const repeat=await stage([],{emitEmpty:true},current);
+  assert.deepEqual([repeat.state,repeat.writes,repeat.removes],[first.state,[],[]]);
+  assert.deepEqual((await stage([],{},current)).removes,['.mcp.json']);
+  assert.deepEqual((await stage([],{removeEmpty:'keep'},current)).removes,[]);
+  const add=await stage([server('tool')],{},{kind:'empty'});
+  assert.equal(add.state.created,false);
+  fs.writeFileSync(file,add.writes[0].content);
+  assert.deepEqual((await stage([],{removeEmpty:'owned-keys'},{kind:'current',state:add.state})).removes,['.mcp.json']);
+  fs.unlinkSync(file);
+  const absent=await stage([],{},current);
+  assert.deepEqual([absent.state.created,absent.writes,absent.removes],[false,[],[]]);
+});
+
+test('caller rolls back the first shared MCP write before publishing either receipt',async t=>{
+  const root=scratch(t), rel='.mcp.json';
+  const legacy=await applyLayout(planLayout(input(root,'claude',{servers:[server('one')]})));
+  const file=path.join(root,rel), old=put(root,'legacy.json',JSON.stringify(legacy.state)), shared=path.join(root,'shared.json');
+  const original=bytes(file), mode=fs.statSync(file).mode;
+  const changes=await stageSharedMcpLayout(planSharedMcpLayout({root,servers:[server('two')]}),{kind:'legacy-claude',state:legacy.state});
+  assert.equal(changes.state.created,true);
+  const writer=new Writer(root,{files:{}});
+  writer.stage(rel,changes.writes[0].content,{adopt:true});
+  const atomic={paths:new Set([rel]),restoreOriginalMode:true};
+  await assert.rejects(writer.transaction([],async()=>{
+    writer.apply(changes.assertCurrent,atomic);
+    assert.deepEqual(JSON.parse(bytes(file)),{mcpServers:{two:{command:'node'}}});
+    throw new Error('interrupted after document write');
+  },{atomic}),/interrupted after document write/);
+  assert.equal(bytes(file),original);
+  assert.equal(fs.statSync(file).mode,mode);
+  assert.equal(bytes(old),JSON.stringify(legacy.state));
+  assert.equal(fs.existsSync(shared),false);
 });

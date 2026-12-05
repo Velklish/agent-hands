@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Stage root `.mcp.json` changes independently of a harness and migrate verified Claude server keys into a separate ownership receipt.
+
 ## 0.3.0
 
 - Report interrupted GitLab response body reads as network failures.

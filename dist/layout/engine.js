@@ -108,34 +108,7 @@ export function prepare(value, select) {
     });
     const ruleEntries = list(input, 'rules');
     const rules = scope === 'mcp' ? [] : selectRuleEntries(ruleEntries);
-    const serverEntries = list(input, 'servers');
-    const serverNames = new Set();
-    const literal = new Set();
-    const definitions = Object.fromEntries((scope === 'resources' ? [] : serverEntries).flatMap(entry => {
-        const raw = fields(entry, 'server', ['name', 'definition', 'source', 'placeholders']);
-        if (typeof raw.name !== 'string' || !raw.name.trim())
-            throw new TypeError('Expected a server name');
-        const name = raw.name;
-        unique(serverNames, name, 'server');
-        if (raw.placeholders !== undefined && raw.placeholders !== 'native' && raw.placeholders !== 'literal')
-            throw new TypeError('Invalid server placeholder policy');
-        if ((raw.placeholders ?? policy.placeholders) === 'literal')
-            literal.add(name);
-        if (policy.compatibility !== 'report')
-            return [preparedServer(entry)];
-        const definition = prepareCompatibleServer(raw, adapter, report);
-        return definition ? [[name, definition]] : [];
-    }));
-    const env = input.env === undefined ? undefined : environment(input.env);
-    const resolved = env ? Object.fromEntries(Object.entries(definitions).flatMap(([name, definition]) => {
-        if (literal.has(name))
-            return [[name, definition]];
-        const raw = { name, definition: resolveEnvironment(definition, env) };
-        if (policy.compatibility !== 'report')
-            return [preparedServer(raw)];
-        const next = prepareCompatibleServer(raw, adapter, report);
-        return next ? [[name, next]] : [];
-    })) : definitions;
+    const { definitions, resolved, literal } = prepareServers(input, policy, raw => prepareCompatibleServer(raw, adapter, report), scope === 'resources');
     const requiredVars = valueEnvironmentNames(Object.fromEntries(Object.entries(resolved).filter(([name]) => !literal.has(name))));
     const writeTools = input.writeTools === undefined ? undefined : collectWriteTools(input.writeTools, definitions);
     const entries = new Map();
@@ -210,14 +183,50 @@ export function prepare(value, select) {
 function hashEntries(entries) {
     return Object.fromEntries(Object.entries(entries).map(([name, entry]) => [name, serverHash(entry)]));
 }
+export function prepareServers(input, policy, compatible, skip = false) {
+    const serverEntries = list(input, 'servers');
+    const serverNames = new Set();
+    const literal = new Set();
+    const definitions = Object.fromEntries((skip ? [] : serverEntries).flatMap(entry => {
+        const raw = fields(entry, 'server', ['name', 'definition', 'source', 'placeholders']);
+        if (typeof raw.name !== 'string' || !raw.name.trim())
+            throw new TypeError('Expected a server name');
+        const name = raw.name;
+        unique(serverNames, name, 'server');
+        if (raw.placeholders !== undefined && raw.placeholders !== 'native' && raw.placeholders !== 'literal')
+            throw new TypeError('Invalid server placeholder policy');
+        if ((raw.placeholders ?? policy.placeholders) === 'literal')
+            literal.add(name);
+        if (policy.compatibility !== 'report')
+            return [preparedServer(entry)];
+        const definition = compatible(raw);
+        return definition ? [[name, definition]] : [];
+    }));
+    const env = input.env === undefined ? undefined : environment(input.env);
+    const resolved = env ? Object.fromEntries(Object.entries(definitions).flatMap(([name, definition]) => {
+        if (literal.has(name))
+            return [[name, definition]];
+        const raw = { name, definition: resolveEnvironment(definition, env) };
+        if (policy.compatibility !== 'report')
+            return [preparedServer(raw)];
+        const next = compatible(raw);
+        return next ? [[name, next]] : [];
+    })) : definitions;
+    return { definitions, resolved, literal };
+}
+export function prepareJsonServer(raw) {
+    sourceLabel(raw.source);
+    const value = raw.definition;
+    const doc = fields(value, 'definition', object(value) ? Object.keys(value) : []);
+    return Object.fromEntries(Object.entries(doc).filter(([, value]) => value !== undefined).map(([key, value]) => [key, jsonData(value)]));
+}
 function prepareCompatibleServer(raw, adapter, report) {
+    if (adapter.preservesServerSettings)
+        return prepareJsonServer(raw);
     const name = String(raw.name);
     sourceLabel(raw.source);
     const value = raw.definition;
     const doc = fields(value, 'definition', object(value) ? Object.keys(value) : []);
-    if (adapter.preservesServerSettings) {
-        return Object.fromEntries(Object.entries(doc).filter(([, value]) => value !== undefined).map(([key, value]) => [key, jsonData(value)]));
-    }
     const command = typeof doc.command === 'string' && !!doc.command.trim();
     const url = typeof doc.url === 'string' && !!doc.url.trim();
     if ((doc.command === undefined || typeof doc.command === 'string') && (doc.url === undefined || typeof doc.url === 'string') && !command && !url) {
@@ -290,7 +299,7 @@ function destination(root, rel) {
     }
     return file;
 }
-function readHashes(value) {
+export function readHashes(value) {
     const record = fields(value, 'ownership hashes', object(value) ? Object.keys(value) : []);
     return Object.fromEntries(Object.entries(record).map(([name, hash]) => {
         if (typeof hash !== 'string' || !/^[0-9a-f]{64}$/.test(hash))

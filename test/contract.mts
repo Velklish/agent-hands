@@ -60,3 +60,25 @@ void applyLayout(planLayout({...input,scope:'mcp',mcp:{compatibility:'report',un
   rules:[{path:'/project/rules.md',optional:true}],servers:[{name:'example',placeholders:'literal',definition:{command:'node'}}]}),undefined,{stage:staged});
 // @ts-expect-error A caller cannot name an output path in the MCP policy.
 planLayout({...input,mcp:{path:'.custom'}});
+
+import { planSharedMcpLayout, stageSharedMcpLayout, readSharedMcpState, SharedMcpLayoutError,
+  type SharedMcpLayoutInput, type SharedMcpLayoutPlan, type SharedMcpPrevious, type SharedMcpChangeSet,
+  type SharedMcpDiagnostic, type SharedMcpState, type LayoutState } from 'agent-hands';
+
+const sharedInput: SharedMcpLayoutInput = {root:input.root,servers:[],mcp:{unowned:'preserve'}};
+const sharedPlan: SharedMcpLayoutPlan = planSharedMcpLayout(sharedInput);
+const previous: SharedMcpPrevious = {kind:'current',state:readSharedMcpState(raw)};
+const shared: SharedMcpChangeSet = await stageSharedMcpLayout(sharedPlan,previous);
+const receipt: SharedMcpState = shared.state;
+const remaining: LayoutState | undefined = shared.remainingClaudeState;
+const diagnostics: readonly SharedMcpDiagnostic[] = shared.diagnostics;
+if (raw instanceof SharedMcpLayoutError) { const target: 'shared-mcp' = raw.diagnostic.target; void target; }
+void [receipt,remaining,diagnostics,shared.assertCurrent];
+// @ts-expect-error A shared destination cannot take a harness.
+planSharedMcpLayout({...sharedInput,target:'claude'});
+// @ts-expect-error Shared ownership cannot adopt foreign entries.
+planSharedMcpLayout({...sharedInput,mcp:{unowned:'adopt-identical'}});
+// @ts-expect-error A serialized preview is not an applicable plan.
+void stageSharedMcpLayout({root:input.root},previous);
+// @ts-expect-error Choose a single previous owner.
+void stageSharedMcpLayout(sharedPlan,{kind:'empty',state:receipt});

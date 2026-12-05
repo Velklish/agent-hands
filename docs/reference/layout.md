@@ -37,8 +37,8 @@ explicitly in the session; applying a layout does not instruct a running agent t
 ### Scoped planning and MCP policies
 
 Set `scope: 'mcp'` to manage only the selected target's connection documents, leaving previously
-owned resource files in place. Plan the shared `.mcp.json` with target `claude` even if you do not
-select Claude Code resources. It does not change Claude Code's settings or register hooks.
+owned resource files in place. The Claude adapter continues to manage `.mcp.json` for callers
+with a Claude layout receipt. For a root shared by several readers, use [shared MCP ownership](#shared-mcp-ownership).
 Set `scope: 'resources'` to leave MCP documents and ownership alone. `rulesMode: 'select'`
 returns the ordered `plan.rules` without reading or copying rule bodies. Use `{ path, optional: true }`
 to omit a missing optional rule. Both optional and required rules must be regular files when present.
@@ -72,6 +72,35 @@ For ownership migration, `plan.mcpFingerprints` exposes native key hashes, not n
 Compute legacy fingerprints from the previous source definitions, never by modifying the
 current on-disk entry. Report mode allows a key that already exactly matches the newly planned
 value to reconcile idempotently.
+
+### Shared MCP ownership
+
+`planSharedMcpLayout({root, servers, env, mcp})` prepares the root `.mcp.json` without selecting
+a harness. The caller selects the servers allowed for its readers and supplies one combined list.
+`stageSharedMcpLayout(plan, previous)` returns secure writes, removes, diagnostics and the next
+receipt. It merges individual `mcpServers` keys. Other servers and document fields stay in place.
+`placeholders`, `compatibility`, `emitEmpty` and `removeEmpty` apply to this document.
+A foreign name refuses the operation by default. Set `unowned: 'preserve'` to leave the existing
+entry under its original ownership and receive a `foreign-server` diagnostic.
+
+Choose one previous owner under the caller's transaction lock:
+
+- Pass `{kind:'empty'}` for a workspace with no previous claim.
+- Pass `{kind:'current', state:readSharedMcpState(value)}` for a shared receipt. Its four fields
+  are `version: 1`, `target: 'shared-mcp'`, `serverKeys` (canonical SHA-256 per name), and
+  `created` (the writer created the file). Identical contents alone confer no ownership.
+- To switch from v0.3.0, disable its Claude MCP writer first. Pass `{kind:'legacy-claude', state}`.
+  For a receipt without a target, confirm its Claude provenance first. Supply any names known
+  only from legacy inventory in `unprovenNames`. A present name on that list, an edited owned
+  key, or a whole-file claim aborts migration. Missing keys can be forgotten. The returned
+  `remainingClaudeState` retains resource ownership. Refuse concurrent claims in the caller's store.
+
+Call `assertCurrent()` and verify the preimages of both receipts immediately before writing.
+Publish the document changes, the shared receipt and the remaining Claude receipt in one
+caller transaction. A refusal throws `SharedMcpLayoutError` with `diagnostic.code` and
+`diagnostic.path`. Roll back all three together after interruption. To downgrade, stop the
+shared writer and restore the compatible v0.3.0 document and receipt snapshot before re-enabling
+the old writer. The two writers must never run together.
 
 ### Stage inside a caller transaction
 
