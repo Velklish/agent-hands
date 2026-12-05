@@ -651,20 +651,32 @@ testPublication('publication preserves an incomplete snapshot observed after sta
   const layout = fixtureArtifactLayout(['generated'], { root: dir, artifacts: path.join(dir, 'store'), renderer: 1 });
   const entries = [{ rel: 'generated/file', buf: 'test', newHash: sha256('test') }];
   const { target } = layout.identify('generated', entries);
-  const mkdtemp = fs.mkdtempSync;
+  const ffi = process.getBuiltinModule('node:ffi');
+  const dlopen = ffi.dlopen;
   let inode;
-  fs.mkdtempSync = (...args) => {
-    const staging = mkdtemp(...args);
-    fs.mkdirSync(target);
-    inode = fs.lstatSync(target, { bigint: true }).ino;
-    return staging;
+  let created = false;
+  ffi.dlopen = (...args) => {
+    const handle = dlopen(...args);
+    return {
+      lib: handle.lib,
+      functions: {
+        ...handle.functions,
+        mkdirat(...mkdirArgs) {
+          const result = handle.functions.mkdirat(...mkdirArgs);
+          if (result === 0 && !created) {
+            created = true;
+            fs.mkdirSync(target);
+            inode = fs.lstatSync(target, { bigint: true }).ino;
+          }
+          return result;
+        },
+      },
+    };
   };
-  syncBuiltinESMExports();
   try {
     assert.throws(() => layout.prepare('generated', entries), /modified-artifact/);
   } finally {
-    fs.mkdtempSync = mkdtemp;
-    syncBuiltinESMExports();
+    ffi.dlopen = dlopen;
   }
   assert.equal(fs.lstatSync(target, { bigint: true }).ino, inode);
   assert.deepEqual(fs.readdirSync(target), []);
@@ -689,6 +701,7 @@ testPublication('exclusive publication preserves an address occupied immediately
       return {
         lib: handle.lib,
         functions: {
+          ...handle.functions,
           renameatx_np(...renameArgs) {
             assert.equal(fs.existsSync(target), false);
             fs.mkdirSync(target);
@@ -747,4 +760,54 @@ test('unsupported publication refuses before staging and still verifies and reus
     assert.equal(layout.verifyPublished(group, entries, target).status, 'verified');
     assert.equal(layout.prepare(group, entries), target);
   `, JSON.stringify(options)], { stdio: 'pipe' });
+});
+
+testPublication('separate root and artifacts validate published bindings across applies and reuse without FFI', t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'artifact-separate-'));
+  t.after(() => removeTemporarySnapshot(dir));
+  const storeRoot = path.join(dir, 'legacy-root');
+  const artifacts = path.join(dir, 'separate-artifacts');
+  const checkout = path.join(dir, 'checkout');
+  fs.mkdirSync(storeRoot);
+  fs.mkdirSync(checkout);
+  const group = 'native/skills';
+  const rel = `${group}/check/SKILL.md`;
+  const options = confirmedStore({ root: storeRoot, artifacts, renderer: 1 });
+  const layout = artifactLayout([group], options);
+
+  const first = new Writer(checkout, { files: {} }, { artifacts: layout });
+  first.stage(rel, 'v1');
+  first.apply();
+  const firstTarget = fs.realpathSync(path.join(checkout, group));
+  assert.equal(path.dirname(firstTarget), options.trustedArtifacts.path);
+
+  const second = new Writer(checkout, { files: first.files }, { artifacts: layout });
+  second.stage(rel, 'v2');
+  second.apply();
+  const secondTarget = fs.realpathSync(path.join(checkout, group));
+  assert.notEqual(secondTarget, firstTarget);
+  assert.equal(fs.readFileSync(path.join(checkout, rel), 'utf8'), 'v2');
+  assert.equal(fs.readdirSync(artifacts).some(name => name.startsWith('.artifact-')), false);
+
+  const flags = process.allowedNodeEnvironmentFlags.has('--no-experimental-ffi') ? ['--no-experimental-ffi'] : [];
+  execFileSync(process.execPath, [...flags, '--input-type=module', '-e', `
+    import assert from 'node:assert/strict';
+    import fs from 'node:fs';
+    import path from 'node:path';
+    import { artifactLayout, createOutputWriter } from 'agent-hands';
+    const [checkout, rel, group, files, options] = JSON.parse(process.argv[1]);
+    const layout = artifactLayout([group], options);
+    const revert = createOutputWriter(checkout, { files }, { artifacts: layout });
+    revert.stage(rel, 'v1');
+    revert.apply();
+    assert.equal(fs.readFileSync(path.join(checkout, rel), 'utf8'), 'v1');
+  `, JSON.stringify([checkout, rel, group, second.files, options])], { stdio: 'pipe' });
+
+  const rogue = path.join(dir, 'outside', path.basename(firstTarget));
+  put(rogue, 'check/SKILL.md', 'v1');
+  fs.unlinkSync(path.join(checkout, group));
+  fs.symlinkSync(rogue, path.join(checkout, group), process.platform === 'win32' ? 'junction' : 'dir');
+  const rejected = new Writer(checkout, { files: first.files }, { artifacts: layout });
+  rejected.stage(rel, 'v2');
+  assert.throws(() => rejected.apply(), /outside-store/);
 });
