@@ -6,6 +6,7 @@
 - Refuse overlapping adapter outputs and incompatible retained ownership before writing. Keep each plan's rendered output independent and verify complete command hook capabilities.
 - Bind local agent reset ownership to the declared path, section and key across registry recreation. Continue reading and emitting historical OpenCode reset receipts.
 - Fingerprint written local reset values so renderer updates preserve user edits. Reject linked reset outputs before reading their bytes.
+- Calculate MCP fingerprints from the JSON values used for per-key writes.
 
 ## 0.3.0
 

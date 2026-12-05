@@ -690,3 +690,41 @@ test('local reset fingerprints describe the serialized values and follow legitim
   assert.deepEqual(retired.state.agentResetHashes,{});
   assert.deepEqual(JSON.parse(fs.readFileSync(file,'utf8')),{});
 });
+
+test('MCP preview and ownership hashes describe the same serialized server value', async t => {
+  const root = workspaceFixture(t);
+  const registry = createLayoutAdapterRegistry([{
+    descriptor:localDescriptor,
+    load:() => ({
+      renderAgent: agent => agent.prompt,
+      renderMcp(servers) {
+        const path = localDescriptor.configPath;
+        const native = Object.fromEntries(Object.entries(servers).map(([name,value]) => [
+          name,{...value,observedAt:new Date('2026-01-01T00:00:00.000Z')},
+        ]));
+        return {file:{path,content:JSON.stringify({settings:{servers:native}})},
+          document:{path,section:'settings',key:'servers',servers:native},empty:!Object.keys(native).length};
+      },
+    }),
+  }]);
+  const selection = input(root,'fixture',{scope:'mcp',servers:[{name:'tool',definition:{command:'node'}}]});
+  const plan = planLayout(selection,registry);
+  const {state} = await applyLayout(plan);
+  const receipt = readLayoutState(JSON.parse(JSON.stringify(state)),registry);
+  const retired = planLayout(input(root,'fixture',{scope:'mcp'}),registry);
+  const file = path.join(root,localDescriptor.configPath);
+  const before = snapshot(root);
+  await applyLayout(retired,receipt,{stage:changes => {
+    assert.deepEqual(changes.removes,[localDescriptor.configPath]);
+    assert.deepEqual(changes.state.serverKeys,{});
+  }});
+  assert.deepEqual(snapshot(root),before);
+  const value = JSON.parse(fs.readFileSync(file,'utf8')).settings.servers.tool;
+  assert.deepEqual(value,{command:'node',observedAt:'2026-01-01T00:00:00.000Z'});
+  const expected = {tool:createHash('sha256').update(JSON.stringify(value)).digest('hex')};
+  assert.deepEqual(plan.mcpFingerprints.current,expected);
+  assert.deepEqual(state.serverKeys[localDescriptor.configPath],expected);
+  const result = await applyLayout(retired,receipt);
+  assert.deepEqual(result.removed,[localDescriptor.configPath]);
+  assert.equal(fs.existsSync(file),false);
+});

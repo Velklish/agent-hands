@@ -251,7 +251,14 @@ function assertNoOutputCollision(rel: string, entries: Iterable<LayoutFile>) {
 }
 
 function snapshotMcpDocument({path, schema, section, key, servers}: McpDocument): McpDocument {
-  return {path,schema,section,key,servers:structuredClone(servers)};
+  const snapshot = structuredClone(servers);
+  if (!object(snapshot)) throw new TypeError('Expected a map of MCP or agent reset values');
+  // Use the JSON values on disk for both the merge and ownership fingerprints.
+  const materialized = JSON.parse(JSON.stringify(snapshot)) as unknown;
+  if (!object(materialized) || Object.keys(materialized).length !== Object.keys(snapshot).length) {
+    throw new TypeError('Expected a JSON value for each MCP or agent reset entry');
+  }
+  return {path,schema,section,key,servers:materialized};
 }
 
 function snapshotMcpRendering({file, document, empty, legacyHashes}: McpRendering): McpRendering {
@@ -551,7 +558,7 @@ function planMcp<T extends string>(root: string, mcp: McpDocument, previous: Rec
   const ownedRemoval = policy.removeEmpty === 'owned-keys' && !mcp.section && previousNames.some(name=>old && Object.hasOwn(old,name));
   const remove = !!stat && policy.removeEmpty !== 'keep' && (created || ownedRemoval) && emptyScope && (!mcp.section
     || Object.keys(doc).every(k => k === mcp.section || (k === '$schema' && doc[k] === mcp.schema)));
-  return { hashes: Object.fromEntries(merged.owned.map(name => [name, serverHash(mcp.servers[name])])), changed: !sameServerConfig(next, doc), content,
+  return { hashes: Object.fromEntries(merged.owned.map(name => [name, serverHash(merged.servers[name])])), changed: !sameServerConfig(next, doc), content,
     created: !stat, remove };
 }
 
@@ -559,16 +566,10 @@ function renderAgentResets(renderer: LayoutAdapterRenderer, names: readonly stri
   const document = renderer.agentResets?.(names);
   if (!document) throw new TypeError('Invalid inherited agent reset rendering');
   const snapshot = snapshotMcpDocument(document);
-  if (!sameAgentResetAddress(snapshot,address) || !object(snapshot.servers)
-      || Object.keys(snapshot.servers).some(name => !names.includes(name))) {
+  if (!sameAgentResetAddress(snapshot,address) || Object.keys(snapshot.servers).some(name => !names.includes(name))) {
     throw new TypeError('Agent reset rendering does not match the declared address or selected agents');
   }
-  // Fingerprint the values that the JSON document can actually store.
-  const servers = JSON.parse(JSON.stringify(snapshot.servers)) as unknown;
-  if (!object(servers) || Object.keys(servers).length !== Object.keys(snapshot.servers).length) {
-    throw new TypeError('Agent reset rendering must supply a JSON value for each selected reset');
-  }
-  return {...snapshot,servers};
+  return snapshot;
 }
 
 function planAgentResets<T extends string>(before: string | null, document: McpDocument, previousHashes: Record<string,string>, target: T) {

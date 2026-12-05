@@ -159,6 +159,8 @@ shape. A historical receipt can omit `target` and authorize removal only at the 
 ```
 
 For ownership migration, `plan.mcpFingerprints` exposes native key hashes, not native records.
+The current fingerprints and the per-key receipt are calculated from the JSON values used for
+the merge. For example, a renderer's date contributes the serialized ISO string.
 Compute legacy fingerprints from the previous source definitions, never by modifying the
 current on-disk entry. Report mode allows a key that already exactly matches the newly planned
 value to reconcile idempotently.
