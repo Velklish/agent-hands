@@ -128,17 +128,21 @@ planning, inspection and verification work independently of this check.
 | Verified environment | Hook transaction |
 | --- | --- |
 | macOS 27.0.1 arm64, Node 26.13.0, APFS with both capabilities | Publish, delete and recover |
-| Same host with `--no-experimental-ffi` | Refuse before creating workspace state |
+| Same host with `--no-experimental-ffi` or the Node permission model | Refuse before creating workspace state |
 
 For replacement, the writer exchanges the prepared file with the live file. For deletion, it moves
 the live inode to an empty reserved name. The journal identifies the private sibling directory
 `.layout-*` and its `image` entry for each publication. Recovery verifies the displaced inode
 and bytes. The absence of the native file alone cannot prove a deletion. When the exchange
 displaces a conflicting file, the native path contains the published version and the reserved
-entry contains the displaced version. Application stops and the journal stays pending. Preserve
+entry contains the displaced version. If the destination appears during exclusive creation, that
+file keeps the native name and the prepared version stays in the reserved entry. Application stops
+and the journal stays pending. Preserve
 both paths and the journal when resolving the conflict. Successful completion removes the verified
 reserved entries. A process stopped while preparing a private directory, before its identity reaches
-the journal, can leave that directory for manual inspection.
+the journal, can leave that directory for manual inspection. Losing the journal can likewise leave
+reserved entries that reconciliation cannot identify. These private directories and the writer's
+coordination files must remain under the control of the transaction while it runs.
 
 To resume a historical v1 operation, supply its original participant. The reader validates the
 byte snapshots that v1 recorded. Before the first recovery write, it pins the current physical

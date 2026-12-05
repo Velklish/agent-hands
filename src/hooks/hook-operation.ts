@@ -341,7 +341,7 @@ function* recover(file:string,scope: OperationScope, moved?: { from:string; to:s
       assertRoot(scope,journal);
       writeJournal(file,reference,peer?.id,{...original,phase});
     };
-    const anchor = {directory:scope.root ?? path.dirname(scope.directory),id:workspaceId(scope)};
+    const anchor = {directory:scope.root ?? path.dirname(scope.directory),id:journal.rootId ?? workspaceId(scope)};
     let decision: 'commit'|'rollback' = journal.phase === 'committed' ? 'commit' : 'rollback';
     checkJournalTemporaries(journal,terminal);
     if (terminal) checkSnapshots(journal.targets,journal.phase === 'committed' ? 'after' : 'before',true);

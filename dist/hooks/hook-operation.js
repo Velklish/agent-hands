@@ -374,7 +374,7 @@ function* recover(file, scope, moved, peer) {
         assertRoot(scope, journal);
         writeJournal(file, reference, peer?.id, { ...original, phase });
     };
-    const anchor = { directory: scope.root ?? path.dirname(scope.directory), id: workspaceId(scope) };
+    const anchor = { directory: scope.root ?? path.dirname(scope.directory), id: journal.rootId ?? workspaceId(scope) };
     let decision = journal.phase === 'committed' ? 'commit' : 'rollback';
     checkJournalTemporaries(journal, terminal);
     if (terminal)
