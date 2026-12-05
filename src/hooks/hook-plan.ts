@@ -13,12 +13,24 @@ export type HookPlan = { ok: false; reason: Reason; index?: number } | { ok: tru
 export type Slot = { event: string; shell: ObjectValue; value: unknown; list: unknown[]; location: Location };
 const object = (x: unknown): x is ObjectValue => x !== null && typeof x === 'object' && !Array.isArray(x);
 const exact = (x: ObjectValue, keys: string[]) => Object.keys(x).length === keys.length && keys.every(k => Object.hasOwn(x, k));
-export function parseHookJson(text: unknown): unknown {
+// Compare decimal coefficients and powers directly, without rounding the source a second time.
+function decimal(text: string) {
+  const [mantissa,exponent = '0'] = text.toLowerCase().split('e');
+  const [whole,fraction = ''] = mantissa.replace(/^-/,'').split('.');
+  const digits = (whole+fraction).replace(/^0+/,'');
+  if (!digits) return mantissa.startsWith('-') ? '-0' : '0';
+  let end = digits.length;
+  while (digits[end-1] === '0') end--;
+  const significant = digits.slice(0,end);
+  const power = Number(exponent) - fraction.length + digits.length - significant.length;
+  return (mantissa.startsWith('-') ? '-' : '') + significant + 'e' + power;
+}
+export function parseHookJson(text: unknown, legacyNumbers = false): unknown {
   if (typeof text !== 'string') throw new Error('Expected JSON text');
   let members = 0;
   const parsed: unknown = JSON.parse(text, (_key, value: unknown, context?: { source?: string }) => {
     if (object(value)) members += Object.keys(value).length;
-    if (typeof value === 'number' && (!Number.isFinite(value) || (Number.isInteger(value) && !Number.isSafeInteger(value)) || String(value) !== context?.source)) throw new Error('Unsupported number');
+    if (typeof value === 'number' && (!Number.isFinite(value) || (Number.isInteger(value) && !Number.isSafeInteger(value)) || (!context?.source || (String(value) !== context.source && (!legacyNumbers || decimal(String(value)) !== decimal(context.source)))))) throw new Error('Unsupported number');
     return value;
   });
   // JSON.parse collapses repeated keys, including keys with different escape spellings.
@@ -53,7 +65,7 @@ function planHooksFromUnknown(input: unknown): HookPlan {
     const wanted = parseHookJson(input.intentsJson);
     if (!entries(wanted, native)) return { ok: false, reason };
     reason = 'invalid-document';
-    const doc = input.documentJson === null ? native.empty() : parseHookJson(input.documentJson);
+    const doc = input.documentJson === null ? native.empty() : parseHookJson(input.documentJson,native.acceptsLegacyJson);
     if (!object(doc) || (Object.hasOwn(doc, 'hooks') && !object(doc.hooks))) return { ok: false, reason };
     const hooks = object(doc.hooks) ? doc.hooks : {};
     const all = Object.entries(hooks).flatMap(([event,list],index) => Array.isArray(list) ? native.slots(event,index,list) : []);

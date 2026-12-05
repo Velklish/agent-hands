@@ -48,19 +48,20 @@ if (child === '--child') {
     assert.equal(fs.existsSync(scope.targets[1]),false);
     fs.unlinkSync(scope.targets[0]); recoverHookOperation(scope);
   } finally { fs.rmSync(nativeRoot,{recursive:true,force:true}); }
-  for (const boundary of [1,2,3,4,5,6,7]) {
+  for (const boundary of [1,2,3,4,5,6,7,8,9,10]) {
     const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(),'hook-operation-')));
     try {
       const scope = fixture(root);
       assert.equal(spawnSync(process.execPath,[fileURLToPath(import.meta.url),'--child',root,String(boundary)],{stdio:'inherit'}).status,73);
-      if (boundary < 7) {
+      if (boundary < 10) {
         requirePendingRefusal(scope);
         assert.throws(() => recoverHookOperation({ ...scope,targets:[...scope.targets].reverse() }),/scope mismatch/);
         recoverHookOperation(scope);
       } else assert.equal(findHookOperation(scope.directory,scope.pointers),null);
-      for (const file of scope.targets) assert.equal(fs.existsSync(file),boundary >= 5);
+      for (const file of scope.targets) assert.equal(fs.existsSync(file),boundary >= 8);
       assert.equal(fs.existsSync(scope.pointers[0]),false);
       assert.equal(fs.existsSync(path.join(scope.directory,'pending.json')),false);
+      assert.deepEqual(fs.readdirSync(root).filter(name=>name.startsWith('.layout-')),[]);
       console.log(`PASS restart after write ${boundary}`);
     } finally { fs.rmSync(root,{recursive:true,force:true}); }
   }
@@ -86,6 +87,9 @@ if (child === '--child') {
     assert.equal(fs.readFileSync(config,'utf8'),'unrelated user value');
     assert.equal(fs.existsSync(receipt),false);
     fs.writeFileSync(config,'applied');
+    assert.throws(() => recoverHookOperation(scope),/unrecognized value/);
+    assert.equal(fs.readFileSync(config,'utf8'),'applied');
+    fs.unlinkSync(config);
     recoverHookOperation(scope);
     assert.equal(fs.existsSync(config),false);
     console.log('PASS third value remains blocked across writers until exact state is reconciled');
@@ -101,6 +105,8 @@ if (child === '--child') {
     assert.throws(() => recoverHookOperation(moved,{ from:oldProject,to:newProject }),/unrecognized value/);
     assert.equal(fs.readFileSync(movedPath,'utf8'),'third value');
     fs.writeFileSync(movedPath,'applied');
+    assert.throws(() => recoverHookOperation(moved,{from:oldProject,to:newProject}),/unrecognized value/);
+    fs.unlinkSync(movedPath);
     recoverHookOperation(moved,{ from:oldProject,to:newProject });
     assert.equal(fs.existsSync(movedPath),false);
     assert.equal(fs.existsSync(path.join(newProject,'pending')),false);

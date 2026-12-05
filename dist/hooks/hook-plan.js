@@ -2,14 +2,28 @@ import { isDeepStrictEqual as equal } from 'node:util';
 import { format } from './format.js';
 const object = (x) => x !== null && typeof x === 'object' && !Array.isArray(x);
 const exact = (x, keys) => Object.keys(x).length === keys.length && keys.every(k => Object.hasOwn(x, k));
-export function parseHookJson(text) {
+// Compare decimal coefficients and powers directly, without rounding the source a second time.
+function decimal(text) {
+    const [mantissa, exponent = '0'] = text.toLowerCase().split('e');
+    const [whole, fraction = ''] = mantissa.replace(/^-/, '').split('.');
+    const digits = (whole + fraction).replace(/^0+/, '');
+    if (!digits)
+        return mantissa.startsWith('-') ? '-0' : '0';
+    let end = digits.length;
+    while (digits[end - 1] === '0')
+        end--;
+    const significant = digits.slice(0, end);
+    const power = Number(exponent) - fraction.length + digits.length - significant.length;
+    return (mantissa.startsWith('-') ? '-' : '') + significant + 'e' + power;
+}
+export function parseHookJson(text, legacyNumbers = false) {
     if (typeof text !== 'string')
         throw new Error('Expected JSON text');
     let members = 0;
     const parsed = JSON.parse(text, (_key, value, context) => {
         if (object(value))
             members += Object.keys(value).length;
-        if (typeof value === 'number' && (!Number.isFinite(value) || (Number.isInteger(value) && !Number.isSafeInteger(value)) || String(value) !== context?.source))
+        if (typeof value === 'number' && (!Number.isFinite(value) || (Number.isInteger(value) && !Number.isSafeInteger(value)) || (!context?.source || (String(value) !== context.source && (!legacyNumbers || decimal(String(value)) !== decimal(context.source))))))
             throw new Error('Unsupported number');
         return value;
     });
@@ -53,7 +67,7 @@ function planHooksFromUnknown(input) {
         if (!entries(wanted, native))
             return { ok: false, reason };
         reason = 'invalid-document';
-        const doc = input.documentJson === null ? native.empty() : parseHookJson(input.documentJson);
+        const doc = input.documentJson === null ? native.empty() : parseHookJson(input.documentJson, native.acceptsLegacyJson);
         if (!object(doc) || (Object.hasOwn(doc, 'hooks') && !object(doc.hooks)))
             return { ok: false, reason };
         const hooks = object(doc.hooks) ? doc.hooks : {};

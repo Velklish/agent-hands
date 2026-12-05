@@ -96,7 +96,8 @@ missing or ambiguous callback, callback collision or unreadable state. Command s
 
 Codex accepts lossless legacy JSON spellings such as `"\u0068ooks"`. On an equivalent selection
 the planner preserves the original document and receipt bytes, including group and callback order.
-Duplicate members and lossy numbers prevent verification. A change that would rewrite a legacy
+Exact decimal and exponent spellings such as `1.0` and `1e0` retain their bytes. Duplicate members
+and numbers that would change value on reserialization prevent verification. A change that would rewrite a legacy
 document throws `WorkspaceHookVerificationError` with `code: 'unsupported-encoding'`. Inspect the
 native document and save it in canonical JSON before retrying that change. A receipt-free migration
 still requires the exact `legacy.documentSha256` and matching callbacks.
@@ -111,6 +112,17 @@ The prepared plan's `registrations` lists the harness, requested version, known 
 - `await finish(operationId, 'commit' | 'rollback')` completes the recorded decision. It must be idempotent and able to handle an interrupted stage, including a rollback before the first participant write.
 
 The package journals the operation before staging and records the decision before calling `finish`. On restart, call `inspectWorkspaceHookOperation({root, accountHome?})`. Supply the account home if registration was possible: its journal can already exist before the project pointer is published. Account snapshots stay in the account's private transaction directory. If another project holds the account journal, inspection returns `pending: false` and `blockedBy: 'another-project'` without identifying that project. Resume recovery from the project where the transaction began. If pending, call `recoverWorkspaceHooks({root, targets, accountHome?}, participant)` with the recorded target selection and original participant. Include the original account home for registration and explicit account-scoped batches. Recovery checks the saved file images even when the journal already records a terminal decision. Recovery refuses unknown file contents; it does not overwrite a concurrent edit. A missing journal or unrecognized partial native write requires reconciliation before retry. A participant with only in-memory undo cannot provide restart recovery.
+
+New operations write journal version 2. Before a native file is renamed into place, the journal
+records its physical identity. Recovery checks all protected paths, file identities and bytes before
+its first target write. A same-byte replacement stops recovery. A failure during participant staging
+rolls back the participant while preserving native files. An unchanged selection also checks its
+physical snapshots after the participant's final pre-commit callback.
+
+The current reader can finish an open v1 operation using its recorded bytes and original
+participant. Version 1 has no recorded file identities. Before downgrading to v0.3.0, complete
+any open v2 operation with a v2-capable package and verify that `inspectWorkspaceHookOperation`
+returns `pending: false`. Then switch versions. The v0.3.0 reader refuses an open v2 journal.
 
 For a lost journal with a verified surviving pointer, pass the complete proof as `reconcile`
 in the batch recovery scope. If a participant was recorded, it must implement the read-only

@@ -18,4 +18,5 @@ export declare class WorkspaceHookVerificationError extends Error {
 export declare function hookPreimages(root: string, base: string, files: readonly string[], checkLocation: () => void): {
     bytes: (string | null)[];
     assertCurrent: () => void;
+    assertDirectories: () => void;
 };

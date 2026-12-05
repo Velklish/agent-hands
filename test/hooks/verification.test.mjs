@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { spawnSync } from 'node:child_process';
+import { syncBuiltinESMExports } from 'node:module';
 import path from 'node:path';
 import test from 'node:test';
 import { applyWorkspaceHooks, applyPreparedWorkspaceHooks, prepareWorkspaceHooks, inspectWorkspaceHookOperation, recoverWorkspaceHooks, verifyWorkspaceHookOwnership, WorkspaceHookVerificationError } from 'agent-hands';
@@ -152,6 +153,14 @@ for (const phase of ['document','beforeCommit','committed']) test('Codex recover
   const decisions = [];
   const original = {...peer,async finish(id,decision){ assert.equal(id,read(checkpoint)); decisions.push(decision); }};
   await assert.rejects(recoverWorkspaceHooks(scope,{...original,id:'another'}),/original transaction participant/);
+  const savedDocument = document+'.original';
+  fs.renameSync(document,savedDocument);
+  fs.copyFileSync(savedDocument,document);
+  const replacement = fs.statSync(document).ino;
+  await assert.rejects(recoverWorkspaceHooks(scope,original),/unrecognized value|Protected target changed/);
+  assert.equal(fs.statSync(document).ino,replacement);
+  assert.equal(read(receipt),after[1]);
+  fs.renameSync(savedDocument,document);
   fs.writeFileSync(document,'concurrent edit');
   await assert.rejects(recoverWorkspaceHooks(scope,original),/unrecognized value|Protected target changed/);
   assert.equal(read(document),'concurrent edit');
@@ -161,5 +170,104 @@ for (const phase of ['document','beforeCommit','committed']) test('Codex recover
   await recoverWorkspaceHooks(scope,original);
   assert.deepEqual(decisions,[phase === 'committed' ? 'commit' : 'rollback']);
   assert.deepEqual([document,receipt].map(read),phase === 'committed' ? after : before);
+  assert.equal(inspectWorkspaceHookOperation(scope).pending,false);
+});
+
+test('participant staging refusal preserves a concurrent planned value before native publication',async t => {
+  const {input,document,receipt} = codex(t);
+  const old = read(document), state = read(receipt), decisions = [];
+  const updated = {...input,hooks:[{...first,command:'updated'},second]};
+  const plan = prepareWorkspaceHooks(updated);
+  await assert.rejects(applyPreparedWorkspaceHooks(plan,{...peer,async stage() {
+    fs.writeFileSync(document,old.replace(first.command,'updated'));
+  },async finish(_id,decision){decisions.push(decision);}}),stale);
+  assert.equal(read(document),old.replace(first.command,'updated'));
+  assert.equal(read(receipt),state);
+  assert.deepEqual(decisions,['rollback']);
+  assert.equal(inspectWorkspaceHookOperation(input).pending,false);
+});
+
+test('a no-op beforeCommit checks the physical receipt and rolls back only the participant',async t => {
+  const {input,receipt} = codex(t), decisions = [];
+  const plan = prepareWorkspaceHooks(input);
+  let replacement;
+  await assert.rejects(applyPreparedWorkspaceHooks(plan,{...peer,async beforeCommit() {
+    fs.copyFileSync(receipt,receipt+'.new');
+    fs.renameSync(receipt+'.new',receipt);
+    replacement = fs.statSync(receipt).ino;
+  },async finish(_id,decision){decisions.push(decision);}}),stale);
+  assert.deepEqual(decisions,['rollback']);
+  assert.equal(fs.statSync(receipt).ino,replacement);
+  assert.equal(inspectWorkspaceHookOperation(input).pending,false);
+});
+
+test('legacy Codex accepts equivalent decimal and exponent spellings without rounding',t => {
+  const {scope,document,receipt} = codex(t);
+  const input = {...scope,enabled:true,hooks:[{...first,timeout:1},second]};
+  applyWorkspaceHooks(input);
+  const original = read(document), before = read(receipt);
+  for (const number of ['1.0','1e0','10e-1','100.000e-2']) {
+    const encoded = original.replace(/"timeout":\s*1/,'"timeout":'+number);
+    fs.writeFileSync(document,encoded);
+    const result = verifyWorkspaceHookOwnership({...scope,wanted:input});
+    assert.equal(result.status,'equivalent',number);
+    assert.equal(result.encoding,'legacy');
+    assert.equal(prepareWorkspaceHooks(input).changed,false);
+    assert.equal(read(document),encoded);
+    assert.equal(read(receipt),before);
+  }
+});
+
+test('a filesystem read failure in state discovery has code unreadable-state',t => {
+  const scope = {root:path.join(scratch(t),'missing'),target:'codex'};
+  assert.deepEqual(verifyWorkspaceHookOwnership(scope),{status:'conflict',code:'unreadable-state'});
+  const fixture = codex(t);
+  const dir = path.join(fixture.scope.root,'.agents');
+  const original = fs.lstatSync;
+  const mock = t.mock.method(fs,'lstatSync',(file,...args) => {
+    if (file === dir) throw Object.assign(new Error('fixture read denied'),{code:'EACCES'});
+    return original(file,...args);
+  });
+  syncBuiltinESMExports();
+  try { assert.deepEqual(fixture.verify(),{status:'conflict',code:'unreadable-state'}); }
+  finally { mock.mock.restore(); syncBuiltinESMExports(); }
+});
+
+test('v2 recovery resumes after publishing a restored receipt and before restoring the document',async t => {
+  const {scope,input,document,receipt} = codex(t), before = [document,receipt].map(read);
+  const updated = {...input,hooks:[{...first,command:'updated'}]};
+  const checkpoint = path.join(scope.root,'participant-id');
+  const launch = (program,...args) => spawnSync(process.execPath,['--input-type=module','-e',program,...args],{encoding:'utf8'});
+  const crash = launch(`
+    import fs from 'node:fs';
+    import {prepareWorkspaceHooks,applyPreparedWorkspaceHooks} from 'agent-hands';
+    await applyPreparedWorkspaceHooks(prepareWorkspaceHooks(JSON.parse(process.argv[1])),{
+      id:'verify',async stage(id){fs.writeFileSync(process.argv[2],id);},async beforeCommit(){process.exit(72);},async finish(){}
+    });`,JSON.stringify(updated),checkpoint);
+  assert.equal(crash.status,72,crash.stderr);
+  const rollback = launch(`
+    import fs from 'node:fs';
+    import {syncBuiltinESMExports} from 'node:module';
+    import {recoverWorkspaceHooks} from 'agent-hands';
+    const rename = fs.renameSync;
+    fs.renameSync = (from,to)=>{rename(from,to); if(to === process.argv[2]) process.exit(74);};
+    syncBuiltinESMExports();
+    await recoverWorkspaceHooks(JSON.parse(process.argv[1]),{id:'verify',async stage(){},async finish(){}});
+  `,JSON.stringify(scope),receipt);
+  assert.equal(rollback.status,74,rollback.stderr);
+  assert.equal(read(receipt),before[1]);
+  assert.notEqual(read(document),before[0]);
+  fs.renameSync(receipt,receipt+'.restored');
+  fs.copyFileSync(receipt+'.restored',receipt);
+  const stillPending = read(document);
+  await assert.rejects(recoverWorkspaceHooks(scope,peer),/unrecognized value/);
+  assert.equal(read(document),stillPending);
+  fs.renameSync(receipt+'.restored',receipt);
+  const decisions = [];
+  await recoverWorkspaceHooks(scope,{...peer,async finish(id,decision){
+    assert.equal(id,read(checkpoint)); decisions.push(decision);
+  }});
+  assert.deepEqual(decisions,['rollback']);
+  assert.deepEqual([document,receipt].map(read),before);
   assert.equal(inspectWorkspaceHookOperation(scope).pending,false);
 });

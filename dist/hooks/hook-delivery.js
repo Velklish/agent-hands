@@ -120,7 +120,7 @@ function planDocument(spec, document, state, previous, verifying = false) {
             if (!format(spec.target).acceptsLegacyJson)
                 throw unsupported();
             try {
-                parseHookJson(document);
+                parseHookJson(document, true);
             }
             catch {
                 throw unsupported();

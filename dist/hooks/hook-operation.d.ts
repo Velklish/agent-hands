@@ -3,6 +3,7 @@ export interface OperationScope {
     readonly directory: string;
     readonly pointers: readonly string[];
     readonly targets: readonly string[];
+    readonly checkDirectories?: () => void;
     readonly checkPreimages?: () => void;
     readonly checkLocation?: () => void;
 }

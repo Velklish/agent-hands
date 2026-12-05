@@ -122,7 +122,7 @@ function planDocument(spec: ManagedHooks, document: string | null, state: string
     const unsupported = () => new WorkspaceHookVerificationError('unsupported-encoding','Unsupported hook document encoding');
     if (JSON.stringify(input) !== document.match(/"(?:\\.|[^"\\])*"|[^\s]/gs)?.join('')) {
       if (!format(spec.target).acceptsLegacyJson) throw unsupported();
-      try { parseHookJson(document); } catch { throw unsupported(); }
+      try { parseHookJson(document,true); } catch { throw unsupported(); }
       encoding = 'legacy';
     }
   }

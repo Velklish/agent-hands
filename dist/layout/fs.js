@@ -5,11 +5,12 @@ export const sha256 = (bytes) => createHash('sha256').update(bytes).digest('hex'
 export const toPosix = (file) => file.split(path.sep).join('/');
 export const isInnerRelPath = (file) => typeof file === 'string'
     && Boolean(file.trim()) && !path.isAbsolute(file) && !file.split(/[\\/]/).includes('..');
-export function writeAtomic(file, bytes, { mode = null, stagingDir, retainRead } = {}) {
+export function writeAtomic(file, bytes, { mode = null, stagingDir, retainRead, beforePublish } = {}) {
     const dir = path.dirname(file);
     mkdirSync(dir, { recursive: true });
     const temporary = path.join(stagingDir ?? dir, `.layout-${randomUUID()}`);
     let fd;
+    let staged;
     try {
         if (retainRead) {
             // Open the new inode for reading as well as writing, even if its final mode denies reads by path.
@@ -23,6 +24,10 @@ export function writeAtomic(file, bytes, { mode = null, stagingDir, retainRead }
             if (mode !== null)
                 chmodSync(temporary, mode);
         }
+        if (beforePublish) {
+            staged = lstatSync(temporary, { bigint: true });
+            beforePublish(temporary);
+        }
         renameSync(temporary, file);
         if (fd !== undefined && retainRead) {
             retainRead(fd);
@@ -30,7 +35,9 @@ export function writeAtomic(file, bytes, { mode = null, stagingDir, retainRead }
         }
     }
     catch (error) {
-        rmSync(temporary, { recursive: true, force: true });
+        const current = staged && lstatSync(temporary, { bigint: true, throwIfNoEntry: false });
+        if (!staged || (current && staged.dev === current.dev && staged.ino === current.ino && staged.birthtimeNs === current.birthtimeNs))
+            rmSync(temporary, { recursive: true, force: true });
         throw error;
     }
     finally {

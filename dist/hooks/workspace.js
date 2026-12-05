@@ -86,7 +86,7 @@ function prepareSelection(input, reconciling = false) {
         registration = Object.freeze({ target: 'claude', ...plan.registration });
     }
     images.assertCurrent();
-    return { scope, changes, steps, checkSource, checkPreimages: images.assertCurrent, registration, diagnostics: projection?.diagnostics ?? [], result: { changed: steps.length > 0 || changes.some(c => c.before !== c.after), shifted } };
+    return { scope, changes, steps, checkSource, checkPreimages: images.assertCurrent, checkDirectories: images.assertDirectories, registration, diagnostics: projection?.diagnostics ?? [], result: { changed: steps.length > 0 || changes.some(c => c.before !== c.after), shifted } };
 }
 function prepare(input) {
     if (!input || typeof input !== 'object')
@@ -114,7 +114,7 @@ function prepare(input) {
     }
     const plans = [...selections].sort((a, b) => a.target.localeCompare(b.target)).map(selection => prepareSelection(selection));
     const changes = plans.flatMap(p => p.changes);
-    const scope = accountScope({ ...plans[0].scope, targets: changes.map(row => row.file), checkPreimages: () => plans.forEach(p => p.checkPreimages()) }, account);
+    const scope = accountScope({ ...plans[0].scope, targets: changes.map(row => row.file), checkDirectories: () => plans.forEach(p => p.checkDirectories()), checkPreimages: () => plans.forEach(p => p.checkPreimages()) }, account);
     assertHookOperationIdle(scope);
     const registrations = Object.freeze(plans.flatMap(p => p.registration ? [p.registration] : []));
     const diagnostics = plans.flatMap(p => p.diagnostics);
@@ -263,8 +263,8 @@ export function verifyWorkspaceHookOwnership(input) {
     try {
         location = locations(input);
     }
-    catch {
-        return { status: 'conflict', code: 'unsafe-state-location' };
+    catch (error) {
+        return { status: 'conflict', code: error instanceof UnsafeHookPathError || error instanceof TypeError ? 'unsafe-state-location' : 'unreadable-state' };
     }
     const { base, native, scope, document, state } = location;
     const root = input.root;

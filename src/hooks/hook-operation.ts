@@ -3,12 +3,13 @@ import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { randomUUID } from 'node:crypto';
 import { writeAtomic } from '../layout/fs.js';
-import { applyTargets, checkSnapshots, finishReconciliation, parseHookJournal, rollbackTargets, snapshot, type TargetChange } from './hook-journal.js';
+import { applyTargets, cleanJournalTemporaries, checkLatest, checkSnapshots, readHookImage, newHookJournal, finishReconciliation, parseHookJournal, rollbackTargets, snapshot, type TargetChange } from './hook-journal.js';
 
 export interface OperationScope {
   readonly directory: string;
   readonly pointers: readonly string[];
   readonly targets: readonly string[];
+  readonly checkDirectories?: () => void;
   readonly checkPreimages?: () => void;
   readonly checkLocation?: () => void;
 }
@@ -127,7 +128,7 @@ function* reconcile(file:string,scope:OperationScope,changes:readonly TargetChan
     const {reference,refs,id,participant} = orphan;
     if (proof && (proof.operationId !== id || participant === undefined)) throw new Error('Reconciliation operation proof does not match');
     if ((peer?.id ?? null) !== (participant ?? null)) throw new Error('Reconciliation requires the original transaction participant');
-    const journal = parseHookJournal(JSON.stringify({ version:1,phase:'reconciling',targets:changes }),scope.targets);
+    const journal = newHookJournal(changes,scope.targets,'reconciling');
     checkSnapshots(journal.targets,'before');
     if (peer) {
       if (!peer.verifyReconciliation || !proof?.participantSha256) throw new Error('Reconciliation requires verified participant evidence');
@@ -142,7 +143,7 @@ function* reconcile(file:string,scope:OperationScope,changes:readonly TargetChan
     };
     save('reconciling');
     scope.pointers.forEach((pointer,i) => { if (refs[i] === null) writeAtomic(pointer,reference,{ mode:0o600 }); });
-    finishReconciliation(journal);
+    finishReconciliation(journal,() => save('reconciling'));
     save('committed');
     if (peer) yield peer.finish(id,'commit');
     clear(file,reference,scope.pointers);
@@ -175,50 +176,62 @@ function* commit(file: string,scope: OperationScope, changes: readonly TargetCha
     const ref = reference(scope,file,id,peer?.id ?? null);
     assertHookOperationIdle(scope);
     scope.checkPreimages?.();
-    let journal = parseHookJournal(JSON.stringify({ version:1, phase:'pending', targets:changes }),scope.targets);
+    let journal = newHookJournal(changes,scope.targets,'staging');
     if (changes.some(c => c.observed) || external.length > 4 || external.some(step => !step.files.length || new Set(step.files).size !== step.files.length || step.files.some(f => !scope.targets.includes(f)))) throw new Error('Invalid external step scope');
     checkSnapshots(journal.targets,'before');
-    const save = (phase:'pending'|'committed'|'aborted') => {
-      const saved = JSON.stringify({ reference:ref,participant:peer?.id,journal:{ ...journal,phase } });
+    scope.checkPreimages?.();
+    const save = (phase: typeof journal.phase) => {
+      journal = {...journal,phase};
+      const saved = JSON.stringify({reference:ref,participant:peer?.id,journal});
       if (Buffer.byteLength(saved) > 4 * 1024 * 1024) throw new Error('Operation exceeds snapshot limit');
       writeAtomic(file,saved,{ mode:0o600 });
     };
-    save('pending');
+    save('staging');
     for (const p of scope.pointers) writeAtomic(p,ref,{ mode:0o600 });
-    const latest = () => journal.targets.map(row => ({ ...row,before:row.observed?.length ? row.observed.at(-1)! : row.before }));
     try {
       if (peer) {
         yield peer.stage(id);
         scope.checkPreimages?.();
       }
+      checkLatest(journal.targets);
+      const writes = external.length > 0 || changes.some(row => row.before !== row.after);
+      if (writes) save('pending');
       for (const step of external) {
-        const expected = latest();
-        checkSnapshots(expected,'before');
-        const before = step.files.map(f => expected.find(row => row.file === f)!.before);
+        checkLatest(journal.targets);
+        const preimages = step.files.map(readHookImage);
+        const before = preimages.map(image => image.bytes);
         const exit = step.run();
-        const after = step.files.map(snapshot);
-        checkSnapshots(expected.filter(row => !step.files.includes(row.file)),'before');
+        const published = step.files.map(readHookImage);
+        const after = published.map(image => image.bytes);
+        checkLatest(journal.targets.filter(row => !step.files.includes(row.file)));
         const confirmed = step.verify(before,after,exit);
         if (!confirmed && !(exit !== null && exit !== 0 && step.verifyFailure?.(before,after))) throw new Error('External hook step not confirmed');
         journal = { ...journal,targets:journal.targets.map(row => {
           const i = step.files.indexOf(row.file);
-          if (i < 0 || before[i] === after[i]) return row;
+          if (i < 0) return row;
+          const id = published[i].id;
+          if (before[i] === after[i] && preimages[i].id === id) return row;
+          row.physical!.observed.push(id);
           return { ...row,observed:[...(row.observed ?? []),after[i]],after:step.retain?.includes(row.file) ? after[i] : row.after };
         }) };
         save('pending');
         if (!confirmed) throw new Error('External hook step failed');
       }
-      applyTargets({ ...journal,targets:latest() });
-      if (peer?.beforeCommit) {
-        yield peer.beforeCommit(id);
-        checkSnapshots(journal.targets,'after');
-      }
+      if (writes) applyTargets(journal,() => save('pending'));
+      if (peer?.beforeCommit) yield peer.beforeCommit(id);
+      scope.checkDirectories?.();
+      if (!writes) scope.checkPreimages?.();
+      checkSnapshots(journal.targets,'after');
     } catch (error) {
       // Reload the published checkpoint: an unrecorded external value is never authority for rollback.
-      const persisted = parseHookJournal(JSON.stringify(JSON.parse(snapshot(file)!).journal),scope.targets);
-      rollbackTargets(persisted);
-      journal = persisted;
-      save('aborted');
+      const persisted = JSON.parse(snapshot(file)!);
+      if (persisted?.reference !== ref || persisted.participant !== peer?.id || persisted.journal?.version !== 2)
+        throw new Error('Recovery scope mismatch');
+      journal = parseHookJournal(JSON.stringify(persisted.journal),scope.targets);
+      if (journal.phase !== 'staging') {
+        rollbackTargets(journal,() => save('pending'));
+        save('aborted');
+      }
       if (peer) yield peer.finish(id,'rollback');
       clear(file,ref,scope.pointers);
       throw error;
@@ -259,16 +272,19 @@ function* recover(file:string,scope: OperationScope, moved?: { from:string; to:s
     const journal = { ...original,targets:original.targets.map(row => ({ ...row,file:move(row.file) })) };
     if (new Set(journal.targets.map(row => row.file)).size !== journal.targets.length) throw new Error('Overlapping recovery targets');
     if (scope.pointers.some(p => { const v = snapshot(p); return v !== null && v !== reference; })) throw new Error('Unrecognized operation pointer');
+    const save = (phase: typeof journal.phase) => writeAtomic(file,
+      JSON.stringify({reference,participant:peer?.id,journal:{...original,phase}}),{mode:0o600});
     let decision: 'commit'|'rollback' = journal.phase === 'committed' ? 'commit' : 'rollback';
     if (terminal) checkSnapshots(journal.targets,journal.phase === 'committed' ? 'after' : 'before');
-    else {
-      if (journal.phase === 'pending') rollbackTargets(journal);
+    else if (journal.phase !== 'staging') {
+      if (journal.phase === 'pending') rollbackTargets(journal,() => save('pending'));
       else {
-        finishReconciliation(journal);
+        finishReconciliation(journal,() => save('reconciling'));
         decision = 'commit';
       }
-      writeAtomic(file,JSON.stringify({ reference,participant:peer?.id,journal:{ ...original,phase:decision === 'commit' ? 'committed' : 'aborted' } }),{ mode:0o600 });
+      save(decision === 'commit' ? 'committed' : 'aborted');
     }
+    cleanJournalTemporaries(journal);
     if (peer) yield peer.finish(recorded.id,decision);
     clear(file,reference,[...scope.pointers,...additionalPointers]);
 }
