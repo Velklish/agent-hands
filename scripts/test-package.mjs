@@ -62,9 +62,15 @@ function smoke(spec,label) {
   const hook = (cmd, file = 'hooks.json') => JSON.parse(cli('hooks-' + cmd,'--config',file));
   assert.deepEqual(hook('plan'),{changed:false,shifted:false});
   assert.deepEqual(hook('inspect'),{pending:false,registration:false,ownership:['codex','cursor'].map(target=>({target,ownership:{owners:1,released:0}}))});
-  node('--input-type=module','-e',`import assert from 'node:assert/strict';import {readFileSync} from 'node:fs';import {artifactGroup, collectSkills, createOutputWriter, inspectWorkspaceHookOwnership, planWorkspaceHooks} from 'agent-hands';
+  node('--input-type=module','-e',`import assert from 'node:assert/strict';import {readFileSync} from 'node:fs';import {artifactGroup, collectSkills, createOutputWriter, inspectWorkspaceHookOwnership, verifyWorkspaceHookOwnership, planWorkspaceHooks} from 'agent-hands';
 const data=JSON.parse(readFileSync('hooks.json','utf8')); assert.deepEqual(planWorkspaceHooks(data),{changed:false,shifted:false});
-for(const {target} of data.selections) assert.deepEqual(inspectWorkspaceHookOwnership({root:data.root,target}),{owners:['node-version'],released:[]});
+for(const selection of data.selections) {
+  const scope={root:data.root,target:selection.target};
+  assert.deepEqual(inspectWorkspaceHookOwnership(scope),{owners:['node-version'],released:[]});
+  const result=verifyWorkspaceHookOwnership({...scope,wanted:selection});
+  assert.equal(result.status,'equivalent');
+  result.assertCurrent();
+}
 const writer=createOutputWriter(data.root,{files:{}});writer.stage('sample','rendered');writer.preflight();writer.apply();
 assert.equal(readFileSync(data.root+'/sample','utf8'),'rendered');assert.ok(writer.files.sample);
 assert.equal(artifactGroup(['sample'],'sample/one'),'sample');assert.deepEqual(collectSkills([]).skills,[]);

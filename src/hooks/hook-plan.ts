@@ -13,12 +13,19 @@ export type HookPlan = { ok: false; reason: Reason; index?: number } | { ok: tru
 export type Slot = { event: string; shell: ObjectValue; value: unknown; list: unknown[]; location: Location };
 const object = (x: unknown): x is ObjectValue => x !== null && typeof x === 'object' && !Array.isArray(x);
 const exact = (x: ObjectValue, keys: string[]) => Object.keys(x).length === keys.length && keys.every(k => Object.hasOwn(x, k));
-function parse(text: unknown): unknown {
+export function parseHookJson(text: unknown): unknown {
   if (typeof text !== 'string') throw new Error('Expected JSON text');
-  return JSON.parse(text, (_key, value: unknown, context?: { source?: string }) => {
+  let members = 0;
+  const parsed: unknown = JSON.parse(text, (_key, value: unknown, context?: { source?: string }) => {
+    if (object(value)) members += Object.keys(value).length;
     if (typeof value === 'number' && (!Number.isFinite(value) || (Number.isInteger(value) && !Number.isSafeInteger(value)) || String(value) !== context?.source)) throw new Error('Unsupported number');
     return value;
   });
+  // JSON.parse collapses repeated keys, including keys with different escape spellings.
+  let named = 0;
+  for (const token of text.matchAll(/"(?:\\.|[^"\\])*"(\s*:)?/gs)) if (token[1]) named++;
+  if (named !== members) throw new Error('Duplicate JSON member');
+  return parsed;
 }
 function entries(x: unknown, native: HookFormat): x is HookEntry[] {
   return Array.isArray(x) && x.every(e => object(e) && exact(e, ['owner', 'event', 'shell', 'callback']) && typeof e.owner === 'string' && e.owner.length && typeof e.event === 'string' && e.event.length && object(e.shell) && native.accepts(e.shell) && object(e.callback) && typeof e.callback.command === 'string' && e.callback.command.length);
@@ -36,17 +43,17 @@ function planHooksFromUnknown(input: unknown): HookPlan {
   try {
     let previous: HookEntry[] = [];
     if (input.historyJson !== null) {
-      const h = parse(input.historyJson);
+      const h = parseHookJson(input.historyJson);
       if (object(h) && exact(h, ['kind']) && (h.kind === 'unfinished' || h.kind === 'legacy')) return { ok: false, reason: h.kind };
       if (!object(h) || h.kind !== 'confirmed' || !exact(h, ['kind', 'entries']) || !entries(h.entries, native)) return { ok: false, reason };
       previous = h.entries;
     }
     if (new Set(previous.map(e => e.owner)).size !== previous.length) return { ok: false, reason };
     reason = 'invalid-intents';
-    const wanted = parse(input.intentsJson);
+    const wanted = parseHookJson(input.intentsJson);
     if (!entries(wanted, native)) return { ok: false, reason };
     reason = 'invalid-document';
-    const doc = input.documentJson === null ? native.empty() : parse(input.documentJson);
+    const doc = input.documentJson === null ? native.empty() : parseHookJson(input.documentJson);
     if (!object(doc) || (Object.hasOwn(doc, 'hooks') && !object(doc.hooks))) return { ok: false, reason };
     const hooks = object(doc.hooks) ? doc.hooks : {};
     const all = Object.entries(hooks).flatMap(([event,list],index) => Array.isArray(list) ? native.slots(event,index,list) : []);

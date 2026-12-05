@@ -3,9 +3,10 @@ import { lstatSync, mkdirSync, readdirSync, realpathSync, renameSync, rmdirSync 
 import { isDeepStrictEqual } from 'node:util';
 import { isTarget } from '../layout/adapter.js';
 import { format } from './format.js';
-import { confirmedHookIntents, inspectHookOwnership, prepareHookDocument } from './hook-delivery.js';
-import { assertHookOperationIdle, commitHookOperation, commitWithParticipant, findHookOperation, inspectOrphanedHookOperation, reconcileOrphanedHookOperation, recoverWithParticipant, recoverHookOperation, withAccountLock, withHookStateLock } from './hook-operation.js';
-import { snapshot } from './hook-journal.js';
+import { confirmedHookIntents, inspectHookOwnership, prepareHookDocument, verifyHookDocument } from './hook-delivery.js';
+import { assertHookOperationIdle, hookOperationPending, commitHookOperation, commitWithParticipant, findHookOperation, inspectOrphanedHookOperation, reconcileOrphanedHookOperation, recoverWithParticipant, recoverHookOperation, withAccountLock, withHookStateLock } from './hook-operation.js';
+import { hookPreimages, WorkspaceHookVerificationError } from './verification.js';
+import { snapshot, UnsafeHookPathError } from './hook-journal.js';
 import { hookStatePaths, hookStateScope, physicalDirectory } from './state-location.js';
 import { sha256 } from '../layout/fs.js';
 const commandTargets = ['claude', 'codex', 'cursor'];
@@ -21,6 +22,18 @@ function locations(input) {
     const state = path.join(local, target, 'ownership.json');
     return { base, local, native, target, document, state, scope: { ...hookStateScope(local), targets: [document, state], checkLocation } };
 }
+function hookEntries(native, wanted) {
+    if (typeof wanted.enabled !== 'boolean' || !Array.isArray(wanted.hooks))
+        throw new TypeError('Expected enabled flag and hook list');
+    return wanted.hooks.map(h => {
+        if (!h || ![h.owner, h.event, h.command].every(v => typeof v === 'string' && v.length) || (h.matcher !== undefined && typeof h.matcher !== 'string') || (h.timeout !== undefined && (!Number.isSafeInteger(h.timeout) || h.timeout <= 0)) || Object.keys(h).some(k => !['owner', 'event', 'command', 'matcher', 'timeout'].includes(k)))
+            throw new TypeError('Invalid workspace hook');
+        const entry = native.entry(h.owner, h.event, h.command, h.matcher);
+        if (h.timeout !== undefined)
+            entry.callback.timeout = h.timeout;
+        return entry;
+    });
+}
 function prepareSelection(input, reconciling = false) {
     if (Object.keys(input).some(k => !['root', 'stateLocation', 'target', 'enabled', 'hooks', 'mode', 'release', 'restore', 'legacy', 'preferences', 'registration'].includes(k)))
         throw new TypeError('Unknown workspace hook field');
@@ -28,17 +41,9 @@ function prepareSelection(input, reconciling = false) {
         if (list !== undefined && (!Array.isArray(list) || list.some(v => typeof v !== 'string' || !v) || new Set(list).size !== list.length))
             throw new TypeError('Invalid hook owner selection');
     const { base, local, native, target, document, state, scope } = locations(input);
-    if (typeof input.enabled !== 'boolean' || !Array.isArray(input.hooks))
-        throw new TypeError('Expected enabled flag and hook list');
-    const convert = (h) => {
-        if (!h || ![h.owner, h.event, h.command].every(v => typeof v === 'string' && v.length) || (h.matcher !== undefined && typeof h.matcher !== 'string') || (h.timeout !== undefined && (!Number.isSafeInteger(h.timeout) || h.timeout <= 0)) || Object.keys(h).some(k => !['owner', 'event', 'command', 'matcher', 'timeout'].includes(k)))
-            throw new TypeError('Invalid workspace hook');
-        const entry = native.entry(h.owner, h.event, h.command, h.matcher);
-        if (h.timeout !== undefined)
-            entry.callback.timeout = h.timeout;
-        return entry;
-    };
-    const intents = input.hooks.map(convert);
+    const intents = hookEntries(native, input);
+    const images = hookPreimages(input.root, base, [document, state], scope.checkLocation);
+    const [beforeDocument, beforeState] = images.bytes;
     const ownershipOnly = input.mode === 'ownership';
     if (input.mode !== undefined && (!ownershipOnly || !input.enabled || input.legacy || input.preferences || input.registration ||
         !(input.release?.length || input.restore?.length) || intents.length !== (input.restore?.length ?? 0) ||
@@ -47,11 +52,11 @@ function prepareSelection(input, reconciling = false) {
     if (!reconciling)
         assertHookOperationIdle(scope);
     let legacy;
-    if (input.legacy && snapshot(state) === null) {
-        const raw = snapshot(document);
+    if (input.legacy && beforeState === null) {
+        const raw = beforeDocument;
         if (raw === null || sha256(raw) !== input.legacy.documentSha256)
             throw new Error('Legacy hook snapshot changed');
-        legacy = { document: raw, entries: input.legacy.hooks.map(convert) };
+        legacy = { document: raw, entries: hookEntries(native, { enabled: true, hooks: input.legacy.hooks }) };
     }
     let wanted = input.preferences;
     if (input.registration) {
@@ -63,7 +68,7 @@ function prepareSelection(input, reconciling = false) {
     if (wanted && !native.preferences)
         throw new Error('Unsupported hook preferences for target');
     const projection = wanted && native.preferences?.(local, wanted, legacy && input.legacy?.preferences);
-    const { changes, shifted } = prepareHookDocument({ target, document, state, intents: input.enabled ? intents : [], ownershipOnly, legacy, release: input.release, restore: input.restore, projectDocument: projection?.projectDocument });
+    const { changes, shifted } = prepareHookDocument({ target, document, state, intents: input.enabled ? intents : [], ownershipOnly, legacy, release: input.release, restore: input.restore, projectDocument: projection?.projectDocument }, beforeDocument, beforeState);
     if (projection)
         changes.push(projection.change());
     else if (native.preferencePath) {
@@ -80,7 +85,8 @@ function prepareSelection(input, reconciling = false) {
         checkSource = plan.checkSource;
         registration = Object.freeze({ target: 'claude', ...plan.registration });
     }
-    return { scope, changes, steps, checkSource, registration, diagnostics: projection?.diagnostics ?? [], result: { changed: steps.length > 0 || changes.some(c => c.before !== c.after), shifted } };
+    images.assertCurrent();
+    return { scope, changes, steps, checkSource, checkPreimages: images.assertCurrent, registration, diagnostics: projection?.diagnostics ?? [], result: { changed: steps.length > 0 || changes.some(c => c.before !== c.after), shifted } };
 }
 function prepare(input) {
     if (!input || typeof input !== 'object')
@@ -108,7 +114,7 @@ function prepare(input) {
     }
     const plans = [...selections].sort((a, b) => a.target.localeCompare(b.target)).map(selection => prepareSelection(selection));
     const changes = plans.flatMap(p => p.changes);
-    const scope = accountScope({ ...plans[0].scope, targets: changes.map(row => row.file) }, account);
+    const scope = accountScope({ ...plans[0].scope, targets: changes.map(row => row.file), checkPreimages: () => plans.forEach(p => p.checkPreimages()) }, account);
     assertHookOperationIdle(scope);
     const registrations = Object.freeze(plans.flatMap(p => p.registration ? [p.registration] : []));
     const diagnostics = plans.flatMap(p => p.diagnostics);
@@ -249,6 +255,48 @@ export function inspectWorkspaceHookOwnership(input) {
     const { scope, target, document, state } = locations(input);
     assertHookOperationIdle(scope);
     return inspectHookOwnership({ target, document, state });
+}
+export function verifyWorkspaceHookOwnership(input) {
+    if (!isTarget(input.target) || input.target === 'opencode')
+        return { status: 'conflict', code: 'unsupported-target' };
+    let location;
+    try {
+        location = locations(input);
+    }
+    catch {
+        return { status: 'conflict', code: 'unsafe-state-location' };
+    }
+    const { base, native, scope, document, state } = location;
+    const root = input.root;
+    const wanted = input.wanted && hookEntries(native, input.wanted);
+    try {
+        if (hookOperationPending(scope))
+            return { status: 'conflict', code: 'pending-operation' };
+        const images = hookPreimages(root, base, [document, state], scope.checkLocation);
+        const [raw, receipt] = images.bytes;
+        if (receipt === null)
+            return { status: 'missing-receipt' };
+        const result = verifyHookDocument(location, raw, receipt, input.wanted?.enabled === false ? [] : wanted);
+        const assertCurrent = () => {
+            try {
+                if (!hookOperationPending(scope)) {
+                    images.assertCurrent();
+                    return;
+                }
+            }
+            catch { /* The verified scope or its preimages are no longer available. */ }
+            throw new WorkspaceHookVerificationError('stale-snapshot');
+        };
+        assertCurrent();
+        return { ...result, assertCurrent };
+    }
+    catch (error) {
+        if (error instanceof UnsafeHookPathError)
+            return { status: 'conflict', code: 'unsafe-state-location' };
+        if (error instanceof WorkspaceHookVerificationError && error.code !== 'stale-snapshot')
+            return { status: 'conflict', code: error.code };
+        return { status: 'conflict', code: 'unreadable-state' };
+    }
 }
 export function inspectWorkspaceRegistration(input) {
     const { base: root, local } = hookStatePaths(input);

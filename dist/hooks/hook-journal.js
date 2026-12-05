@@ -4,21 +4,26 @@ import { writeAtomic } from '../layout/fs.js';
 const limit = 4 * 1024 * 1024;
 const text = (v) => v === null || (typeof v === 'string' && Buffer.byteLength(v) <= limit && Buffer.from(v).toString() === v);
 const invalid = () => { throw new Error('Invalid protected operation'); };
+export class UnsafeHookPathError extends Error {
+    constructor() { super('Invalid protected operation'); }
+}
 function safePath(file) {
     if (!path.isAbsolute(file) || path.normalize(file) !== file || path.basename(file) === '')
-        invalid();
+        throw new UnsafeHookPathError();
     let parent = path.dirname(file);
     while (!lstatSync(parent, { throwIfNoEntry: false }))
         parent = path.dirname(parent);
     if (realpathSync(parent) !== parent)
-        invalid();
+        throw new UnsafeHookPathError();
 }
 export function snapshot(file) {
     safePath(file);
     const stat = lstatSync(file, { throwIfNoEntry: false });
     if (!stat)
         return null;
-    if (!stat.isFile() || stat.nlink !== 1 || stat.size > limit)
+    if (!stat.isFile() || stat.nlink !== 1)
+        throw new UnsafeHookPathError();
+    if (stat.size > limit)
         return invalid();
     const bytes = readFileSync(file);
     const value = bytes.toString();

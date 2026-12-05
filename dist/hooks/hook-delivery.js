@@ -1,4 +1,6 @@
-import { planHooks } from './hook-plan.js';
+import { isDeepStrictEqual } from 'node:util';
+import { WorkspaceHookVerificationError } from './verification.js';
+import { parseHookJson, planHooks } from './hook-plan.js';
 import { snapshot } from './hook-journal.js';
 import { sha256 } from '../layout/fs.js';
 import { format } from './format.js';
@@ -9,22 +11,23 @@ function validStructure(s) {
         && Array.isArray(s.events) && s.events.every(key => typeof key === 'string') && new Set(s.events).size === s.events.length
         && Array.isArray(s.groups) && s.groups.every(g => Array.isArray(g) && g.length === 2 && typeof g[0] === 'string' && Number.isSafeInteger(g[1]) && g[1] >= 0);
 }
-function receipt(spec, raw, document) {
+function receipt(target, raw) {
+    const invalid = () => new WorkspaceHookVerificationError('invalid-receipt', 'Corrupt hook ownership');
     if (raw === null)
-        return { version: 2, target: spec.target, createdDocument: false, released: [], entries: [], structure: emptyStructure() };
+        return { version: 2, target, createdDocument: false, released: [], entries: [], structure: emptyStructure() };
     let v;
     try {
-        v = JSON.parse(raw);
+        v = parseHookJson(raw);
     }
     catch {
-        throw new Error('Corrupt hook ownership');
+        throw invalid();
     }
-    if (!object(v) || Object.keys(v).length !== 6 || v.version !== 2 || v.target !== spec.target || typeof v.createdDocument !== 'boolean' || !Array.isArray(v.released) || !v.released.every(x => typeof x === 'string') || new Set(v.released).size !== v.released.length || !Array.isArray(v.entries) || !validStructure(v.structure))
-        throw new Error('Corrupt hook ownership');
-    const validate = planHooks({ target: spec.target, documentJson: null, historyJson: null, intentsJson: JSON.stringify(v.entries) });
+    if (!object(v) || Object.keys(v).length !== 6 || v.version !== 2 || v.target !== target || typeof v.createdDocument !== 'boolean' || !Array.isArray(v.released) || !v.released.every(x => typeof x === 'string' && x.length > 0) || new Set(v.released).size !== v.released.length || !Array.isArray(v.entries) || !validStructure(v.structure))
+        throw invalid();
+    const validate = planHooks({ target, documentJson: null, historyJson: null, intentsJson: JSON.stringify(v.entries) });
     if (!validate.ok || validate.next.some(e => v.released instanceof Array && v.released.includes(e.owner)))
-        throw new Error('Corrupt hook ownership');
-    return { version: 2, target: spec.target, createdDocument: v.createdDocument, released: v.released, entries: validate.next, structure: v.structure };
+        throw invalid();
+    return { version: 2, target, createdDocument: v.createdDocument, released: v.released, entries: validate.next, structure: v.structure };
 }
 function reconcileStructure(spec, previous, before, plan) {
     const document = plan.document;
@@ -68,40 +71,65 @@ function reconcileStructure(spec, previous, before, plan) {
     return next;
 }
 export function confirmedHookIntents(spec) {
-    return receipt({ ...spec, intents: [] }, snapshot(spec.state), snapshot(spec.document)).entries;
+    return receipt(spec.target, snapshot(spec.state)).entries;
 }
 export function inspectHookOwnership(spec) {
     const before = snapshot(spec.state);
     if (before === null)
         return null;
-    const evidence = receipt({ ...spec, intents: [] }, before, snapshot(spec.document));
+    const evidence = receipt(spec.target, before);
     const checked = prepareHookDocument({ ...spec, intents: evidence.entries, expectedState: before });
     return { owners: evidence.entries.map(entry => entry.owner), released: checked.released };
 }
-export function prepareHookDocument(spec) {
-    const document = snapshot(spec.document);
-    const state = snapshot(spec.state);
+export function prepareHookDocument(spec, document = snapshot(spec.document), state = snapshot(spec.state)) {
     if (spec.expectedState !== undefined && state !== spec.expectedState)
         throw new Error('Hook ownership changed during preflight');
+    const previous = receipt(spec.target, state);
+    return planDocument(spec, document, state, previous);
+}
+export function verifyHookDocument(files, document, state, wanted) {
+    const previous = receipt(files.target, state);
+    const intents = wanted ?? previous.entries;
+    const { changes, encoding } = planDocument({ ...files, intents }, document, state, previous, true);
+    let status = 'verified';
+    if (wanted) {
+        if (changes.some(c => c.before !== c.after))
+            status = 'mismatch';
+        else
+            status = wanted.some(entry => previous.released.includes(entry.owner)) ? 'released' : 'equivalent';
+    }
+    return { status, encoding, owners: previous.entries.map(entry => entry.owner), released: previous.released };
+}
+function planDocument(spec, document, state, previous, verifying = false) {
     let input = null;
+    let encoding = 'canonical';
     if (document !== null) {
-        let canonical;
         try {
             const value = JSON.parse(document);
             if (!object(value))
                 throw new Error();
             input = value;
-            canonical = JSON.stringify(value);
         }
         catch {
+            if (verifying)
+                throw new WorkspaceHookVerificationError('invalid-document');
             throw new Error('Invalid hook document');
         }
-        if (canonical !== document.match(/"(?:\\.|[^"\\])*"|[^\s]/gs)?.join(''))
-            throw new Error('Unsupported hook document encoding');
+        const unsupported = () => new WorkspaceHookVerificationError('unsupported-encoding', 'Unsupported hook document encoding');
+        if (JSON.stringify(input) !== document.match(/"(?:\\.|[^"\\])*"|[^\s]/gs)?.join('')) {
+            if (!format(spec.target).acceptsLegacyJson)
+                throw unsupported();
+            try {
+                parseHookJson(document);
+            }
+            catch {
+                throw unsupported();
+            }
+            encoding = 'legacy';
+        }
     }
     if (spec.ownershipOnly && state === null)
         throw new Error('Ownership changes require a confirmed hook receipt');
-    const previous = receipt(spec, state, document);
     if (state === null && spec.legacy) {
         if (document !== spec.legacy.document)
             throw new Error('Legacy hook snapshot changed');
@@ -139,8 +167,11 @@ export function prepareHookDocument(spec) {
     const keep = (e) => !released.has(e.owner);
     const history = previous.entries.filter(e => keep(e) && !disconnected.has(e.owner) && (!spec.ownershipOnly || spec.restore?.includes(e.owner)));
     const plan = planHooks({ target: spec.target, documentJson: document, historyJson: JSON.stringify({ kind: 'confirmed', entries: history }), intentsJson: JSON.stringify(spec.intents.filter(keep)) });
-    if (!plan.ok)
-        throw new Error(`Hook plan refused: ${plan.reason}`);
+    if (!plan.ok) {
+        const code = plan.reason === 'missing' ? 'missing-callback' : plan.reason === 'ambiguous' ? 'ambiguous-callback' :
+            plan.reason === 'collision' ? 'callback-collision' : 'invalid-document';
+        throw new WorkspaceHookVerificationError(code, `Hook plan refused: ${plan.reason}`);
+    }
     const nextEntries = [...preserved, ...plan.next];
     if (preserved.length && plan.next.length && !planHooks({
         target: spec.target, documentJson: null, historyJson: null, intentsJson: JSON.stringify(nextEntries),
@@ -158,5 +189,14 @@ export function prepareHookDocument(spec) {
     }
     structure.digest = after === null ? null : sha256(after);
     const next = { ...previous, createdDocument, structure, released: [...released], entries: nextEntries };
-    return { changes: [{ file: spec.document, before: document, after }, { file: spec.state, before: state, after: state === null && !next.entries.length && !next.released.length && !createdDocument ? null : JSON.stringify(next) }], shifted: plan.shifted, released: next.released };
+    const sameOwnership = isDeepStrictEqual(nextEntries, previous.entries) && isDeepStrictEqual(next.released, previous.released);
+    if (!verifying && encoding === 'legacy' && after !== document)
+        throw new WorkspaceHookVerificationError('unsupported-encoding', 'Unsupported hook document encoding');
+    const unchanged = state !== null && after === document && sameOwnership;
+    const needsReceipt = state !== null || next.entries.length || next.released.length || createdDocument;
+    const changes = [
+        { file: spec.document, before: document, after },
+        { file: spec.state, before: state, after: unchanged ? state : needsReceipt ? JSON.stringify(next) : null },
+    ];
+    return { encoding, changes, shifted: plan.shifted, released: next.released };
 }

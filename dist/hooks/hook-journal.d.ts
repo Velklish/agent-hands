@@ -9,6 +9,9 @@ export interface Journal {
     readonly phase: 'pending' | 'committed' | 'aborted' | 'reconciling';
     readonly targets: readonly TargetChange[];
 }
+export declare class UnsafeHookPathError extends Error {
+    constructor();
+}
 export declare function snapshot(file: string): string | null;
 export declare function parseHookJournal(raw: string, allowed: readonly string[]): Journal;
 export declare function finishReconciliation(journal: Journal): void;

@@ -1,6 +1,6 @@
 import type { HookFormat } from './format.js';
 
-export const grouped: Omit<HookFormat,'path'> = {
+export const grouped: Omit<HookFormat,'path'|'acceptsLegacyJson'> = {
   grouped:true,
   groupIndices(list,owned) {
     const remaining: number[] = [];

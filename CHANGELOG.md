@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- Added `verifyWorkspaceHookOwnership` to verify command-hook receipts and compare desired callbacks. An equivalent Codex plan preserves native JSON escapes, callback order and receipt bytes.
+- Prepared hook transactions detect same-path replacements of a document or receipt. Recovery checks the saved file images before completing a recorded decision.
+
 ## 0.3.0
 
 - Report interrupted GitLab response body reads as network failures.

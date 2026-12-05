@@ -8,18 +8,23 @@ const limit = 4 * 1024 * 1024;
 const text = (v: unknown): v is string | null => v === null || (typeof v === 'string' && Buffer.byteLength(v) <= limit && Buffer.from(v).toString() === v);
 const invalid = (): never => { throw new Error('Invalid protected operation'); };
 
+export class UnsafeHookPathError extends Error {
+  constructor() { super('Invalid protected operation'); }
+}
+
 function safePath(file: string) {
-  if (!path.isAbsolute(file) || path.normalize(file) !== file || path.basename(file) === '') invalid();
+  if (!path.isAbsolute(file) || path.normalize(file) !== file || path.basename(file) === '') throw new UnsafeHookPathError();
   let parent = path.dirname(file);
   while (!lstatSync(parent,{ throwIfNoEntry: false })) parent = path.dirname(parent);
-  if (realpathSync(parent) !== parent) invalid();
+  if (realpathSync(parent) !== parent) throw new UnsafeHookPathError();
 }
 
 export function snapshot(file: string): string | null {
   safePath(file);
   const stat = lstatSync(file,{ throwIfNoEntry: false });
   if (!stat) return null;
-  if (!stat.isFile() || stat.nlink !== 1 || stat.size > limit) return invalid();
+  if (!stat.isFile() || stat.nlink !== 1) throw new UnsafeHookPathError();
+  if (stat.size > limit) return invalid();
   const bytes = readFileSync(file);
   const value = bytes.toString();
   if (!Buffer.from(value).equals(bytes)) return invalid();

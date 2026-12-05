@@ -9,11 +9,15 @@ export interface OperationScope {
   readonly directory: string;
   readonly pointers: readonly string[];
   readonly targets: readonly string[];
+  readonly checkPreimages?: () => void;
   readonly checkLocation?: () => void;
 }
 
+export function hookOperationPending(scope: Pick<OperationScope,'directory'|'pointers'>) {
+  return snapshot(path.join(scope.directory,'pending.json')) !== null || scope.pointers.some(p => snapshot(p) !== null);
+}
 export function assertHookOperationIdle(scope: Pick<OperationScope,'directory'|'pointers'>) {
-  if (snapshot(path.join(scope.directory,'pending.json')) !== null || scope.pointers.some(p => snapshot(p) !== null)) throw new Error('Unfinished hook operation');
+  if (hookOperationPending(scope)) throw new Error('Unfinished hook operation');
 }
 
 function exclusive<T>(scope: OperationScope, run: (journal: string) => T): T {
@@ -170,6 +174,7 @@ function* commit(file: string,scope: OperationScope, changes: readonly TargetCha
     const id = randomUUID();
     const ref = reference(scope,file,id,peer?.id ?? null);
     assertHookOperationIdle(scope);
+    scope.checkPreimages?.();
     let journal = parseHookJournal(JSON.stringify({ version:1, phase:'pending', targets:changes }),scope.targets);
     if (changes.some(c => c.observed) || external.length > 4 || external.some(step => !step.files.length || new Set(step.files).size !== step.files.length || step.files.some(f => !scope.targets.includes(f)))) throw new Error('Invalid external step scope');
     checkSnapshots(journal.targets,'before');
@@ -182,7 +187,10 @@ function* commit(file: string,scope: OperationScope, changes: readonly TargetCha
     for (const p of scope.pointers) writeAtomic(p,ref,{ mode:0o600 });
     const latest = () => journal.targets.map(row => ({ ...row,before:row.observed?.length ? row.observed.at(-1)! : row.before }));
     try {
-      if (peer) yield peer.stage(id);
+      if (peer) {
+        yield peer.stage(id);
+        scope.checkPreimages?.();
+      }
       for (const step of external) {
         const expected = latest();
         checkSnapshots(expected,'before');
@@ -240,7 +248,9 @@ function* recover(file:string,scope: OperationScope, moved?: { from:string; to:s
     try { envelope = JSON.parse(raw); } catch { throw new Error('Invalid operation journal'); }
     if (!envelope || typeof envelope !== 'object' || !('reference' in envelope) || !('journal' in envelope)) throw new Error('Recovery scope mismatch');
     const reference = checkReference(scope,file,envelope.reference);
-    if (('participant' in envelope ? envelope.participant : undefined) !== peer?.id) throw new Error('Recovery requires the original transaction participant');
+    const recorded = JSON.parse(reference) as {id:string;participant?:string|null};
+    if ((recorded.participant !== undefined && recorded.participant !== (peer?.id ?? null)) ||
+        ('participant' in envelope ? envelope.participant : undefined) !== peer?.id) throw new Error('Recovery requires the original transaction participant');
     const original = parseHookJournal(JSON.stringify(envelope.journal),scope.targets);
     const move = (candidate: string) => moved && candidate.startsWith(moved.from + path.sep) ? path.join(moved.to,path.relative(moved.from,candidate)) : candidate;
     const additionalPointers = scope.pointers.map(move).filter(p => !scope.pointers.includes(p));
@@ -250,7 +260,8 @@ function* recover(file:string,scope: OperationScope, moved?: { from:string; to:s
     if (new Set(journal.targets.map(row => row.file)).size !== journal.targets.length) throw new Error('Overlapping recovery targets');
     if (scope.pointers.some(p => { const v = snapshot(p); return v !== null && v !== reference; })) throw new Error('Unrecognized operation pointer');
     let decision: 'commit'|'rollback' = journal.phase === 'committed' ? 'commit' : 'rollback';
-    if (!terminal) {
+    if (terminal) checkSnapshots(journal.targets,journal.phase === 'committed' ? 'after' : 'before');
+    else {
       if (journal.phase === 'pending') rollbackTargets(journal);
       else {
         finishReconciliation(journal);
@@ -258,7 +269,7 @@ function* recover(file:string,scope: OperationScope, moved?: { from:string; to:s
       }
       writeAtomic(file,JSON.stringify({ reference,participant:peer?.id,journal:{ ...original,phase:decision === 'commit' ? 'committed' : 'aborted' } }),{ mode:0o600 });
     }
-    if (peer) yield peer.finish(JSON.parse(reference).id,decision);
+    if (peer) yield peer.finish(recorded.id,decision);
     clear(file,reference,[...scope.pointers,...additionalPointers]);
 }
 export function recoverHookOperation(scope: OperationScope, moved?: { from:string; to:string }) {

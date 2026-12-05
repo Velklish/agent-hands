@@ -1,5 +1,5 @@
 import { applyLayout, parseLayout, planLayout, readLayoutState, type LayoutChangeSet, type LayoutInput, type LayoutPlan, type LayoutResult } from 'agent-hands';
-import { planWorkspaceHooks, applyWorkspaceHooks, recoverWorkspaceHooks, type WorkspaceHookDiagnostic, type WorkspaceHookInput, type WorkspaceHookResult } from 'agent-hands';
+import { verifyWorkspaceHookOwnership, WorkspaceHookVerificationError, type WorkspaceHookVerificationInput, type WorkspaceHookVerification, type WorkspaceHookConflictCode, planWorkspaceHooks, applyWorkspaceHooks, recoverWorkspaceHooks, type WorkspaceHookDiagnostic, type WorkspaceHookInput, type WorkspaceHookResult } from 'agent-hands';
 import { freshenRepo, type FreshWarning } from 'agent-hands';
 
 function renderFreshWarning(warning: FreshWarning): string {
@@ -22,6 +22,18 @@ function renderFreshWarning(warning: FreshWarning): string {
 void freshenRepo('/project').warnings.map(renderFreshWarning);
 
 const hookInput: WorkspaceHookInput = { root:'/example',target:'claude',enabled:true,hooks:[{ owner:'example',event:'SessionStart',command:'example',timeout:4 }] };
+const verificationInput: WorkspaceHookVerificationInput = {...hookInput,wanted:hookInput};
+const verification: WorkspaceHookVerification = verifyWorkspaceHookOwnership(verificationInput);
+if (verification.status === 'conflict') {
+  const code: WorkspaceHookConflictCode = verification.code;
+  void code;
+} else if (verification.status !== 'missing-receipt') {
+  const encoding: 'canonical' | 'legacy' = verification.encoding;
+  const owners: readonly string[] = verification.owners;
+  void [encoding,owners,verification.released];
+  try { verification.assertCurrent(); }
+  catch (error) { if (!(error instanceof WorkspaceHookVerificationError && error.code === 'stale-snapshot')) throw error; }
+}
 const hookResult: WorkspaceHookResult = planWorkspaceHooks(hookInput);
 const hookDiagnostics: readonly WorkspaceHookDiagnostic[] | undefined = hookResult.diagnostics;
 void hookDiagnostics;

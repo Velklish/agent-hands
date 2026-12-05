@@ -4,8 +4,11 @@ import { DatabaseSync } from 'node:sqlite';
 import { randomUUID } from 'node:crypto';
 import { writeAtomic } from '../layout/fs.js';
 import { applyTargets, checkSnapshots, finishReconciliation, parseHookJournal, rollbackTargets, snapshot } from './hook-journal.js';
+export function hookOperationPending(scope) {
+    return snapshot(path.join(scope.directory, 'pending.json')) !== null || scope.pointers.some(p => snapshot(p) !== null);
+}
 export function assertHookOperationIdle(scope) {
-    if (snapshot(path.join(scope.directory, 'pending.json')) !== null || scope.pointers.some(p => snapshot(p) !== null))
+    if (hookOperationPending(scope))
         throw new Error('Unfinished hook operation');
 }
 function exclusive(scope, run) {
@@ -175,6 +178,7 @@ function* commit(file, scope, changes, external, peer) {
     const id = randomUUID();
     const ref = reference(scope, file, id, peer?.id ?? null);
     assertHookOperationIdle(scope);
+    scope.checkPreimages?.();
     let journal = parseHookJournal(JSON.stringify({ version: 1, phase: 'pending', targets: changes }), scope.targets);
     if (changes.some(c => c.observed) || external.length > 4 || external.some(step => !step.files.length || new Set(step.files).size !== step.files.length || step.files.some(f => !scope.targets.includes(f))))
         throw new Error('Invalid external step scope');
@@ -190,8 +194,10 @@ function* commit(file, scope, changes, external, peer) {
         writeAtomic(p, ref, { mode: 0o600 });
     const latest = () => journal.targets.map(row => ({ ...row, before: row.observed?.length ? row.observed.at(-1) : row.before }));
     try {
-        if (peer)
+        if (peer) {
             yield peer.stage(id);
+            scope.checkPreimages?.();
+        }
         for (const step of external) {
             const expected = latest();
             checkSnapshots(expected, 'before');
@@ -269,7 +275,9 @@ function* recover(file, scope, moved, peer) {
     if (!envelope || typeof envelope !== 'object' || !('reference' in envelope) || !('journal' in envelope))
         throw new Error('Recovery scope mismatch');
     const reference = checkReference(scope, file, envelope.reference);
-    if (('participant' in envelope ? envelope.participant : undefined) !== peer?.id)
+    const recorded = JSON.parse(reference);
+    if ((recorded.participant !== undefined && recorded.participant !== (peer?.id ?? null)) ||
+        ('participant' in envelope ? envelope.participant : undefined) !== peer?.id)
         throw new Error('Recovery requires the original transaction participant');
     const original = parseHookJournal(JSON.stringify(envelope.journal), scope.targets);
     const move = (candidate) => moved && candidate.startsWith(moved.from + path.sep) ? path.join(moved.to, path.relative(moved.from, candidate)) : candidate;
@@ -283,7 +291,9 @@ function* recover(file, scope, moved, peer) {
     if (scope.pointers.some(p => { const v = snapshot(p); return v !== null && v !== reference; }))
         throw new Error('Unrecognized operation pointer');
     let decision = journal.phase === 'committed' ? 'commit' : 'rollback';
-    if (!terminal) {
+    if (terminal)
+        checkSnapshots(journal.targets, journal.phase === 'committed' ? 'after' : 'before');
+    else {
         if (journal.phase === 'pending')
             rollbackTargets(journal);
         else {
@@ -293,7 +303,7 @@ function* recover(file, scope, moved, peer) {
         writeAtomic(file, JSON.stringify({ reference, participant: peer?.id, journal: { ...original, phase: decision === 'commit' ? 'committed' : 'aborted' } }), { mode: 0o600 });
     }
     if (peer)
-        yield peer.finish(JSON.parse(reference).id, decision);
+        yield peer.finish(recorded.id, decision);
     clear(file, reference, [...scope.pointers, ...additionalPointers]);
 }
 export function recoverHookOperation(scope, moved) {

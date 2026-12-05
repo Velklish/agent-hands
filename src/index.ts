@@ -31,6 +31,8 @@ export { enterEntrypoint, entrypointArgv, parseRuntimeTarget, supportsNode } fro
 export type { RuntimeTarget, EntrypointOptions } from './runtime.js';
 export { bundledAssets } from './resources.js';
 export { applyWorkspaceHooks, applyPreparedWorkspaceHooks, inspectWorkspaceHookOperation, inspectWorkspaceHookOwnership, planWorkspaceHooks, prepareWorkspaceHooks, recoverWorkspaceHooks } from './hooks/workspace.js';
+export { verifyWorkspaceHookOwnership, type WorkspaceHookVerificationInput } from './hooks/workspace.js';
+export { WorkspaceHookVerificationError, type WorkspaceHookVerification, type WorkspaceHookConflictCode } from './hooks/verification.js';
 export { inspectWorkspaceRegistration, migrateWorkspaceHookState } from './hooks/workspace.js';
 export type { PendingWorkspaceHooks, PreparedWorkspaceHooks, PreparedWorkspaceHookResult } from './hooks/workspace.js';
 export type { WorkspaceHookDiagnostic, WorkspacePreferences, WorkspaceRegistration, WorkspaceRegistrationPlan, WorkspaceRegistrationOutcome } from './hooks/options.js';

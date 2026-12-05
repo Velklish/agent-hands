@@ -3,8 +3,10 @@ export interface OperationScope {
     readonly directory: string;
     readonly pointers: readonly string[];
     readonly targets: readonly string[];
+    readonly checkPreimages?: () => void;
     readonly checkLocation?: () => void;
 }
+export declare function hookOperationPending(scope: Pick<OperationScope, 'directory' | 'pointers'>): boolean;
 export declare function assertHookOperationIdle(scope: Pick<OperationScope, 'directory' | 'pointers'>): void;
 export declare function withHookStateLock<T>(directory: string, run: () => T, moving?: boolean): T;
 export declare function withAccountLock<T>(home: string | undefined, scope: OperationScope, run: () => T): T;

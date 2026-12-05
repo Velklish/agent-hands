@@ -81,7 +81,27 @@ cannot discover the nested location, and switching versions alone does not reatt
 
 `inspectWorkspaceHookOwnership({root,target})` returns `null` without a receipt; otherwise it returns confirmed `owners` and `released` identifiers. It verifies the receipt against the current document. Missing or ambiguous callbacks raise a conflict instead of reporting stale ownership as active.
 
-`prepareWorkspaceHooks(input)` returns an opaque, single-use plan for `applyPreparedWorkspaceHooks(plan, participant)`. Use this when a separate writer must commit its own layout, links and manifest with the hook settings. The caller preflights its own resources before starting. The package checks its snapshots again under the writer lock before calling the participant.
+Use `verifyWorkspaceHookOwnership({root, target, stateLocation?, wanted?})` for a read-only decision.
+Without `wanted`, a valid v2 receipt and its exact native callbacks give `verified`.
+Pass `wanted: {enabled, hooks}` to compare a selection. An identical document, ordered ownership
+entries and released list give `equivalent`, or `released` when the selection requests a previously
+released owner. A changed plan gives `mismatch`. These results include the current `owners`,
+`released`, `encoding` and an `assertCurrent()` function. It throws `WorkspaceHookVerificationError`
+with `code: 'stale-snapshot'` if the physical scope, document or receipt has changed, including a
+same-path replacement with identical bytes.
+
+A missing receipt gives `missing-receipt`. A conflict carries a `code` identifying an unsupported
+target, pending operation, unsafe state location, invalid receipt or document, unsupported encoding,
+missing or ambiguous callback, callback collision or unreadable state. Command strings stay private.
+
+Codex accepts lossless legacy JSON spellings such as `"\u0068ooks"`. On an equivalent selection
+the planner preserves the original document and receipt bytes, including group and callback order.
+Duplicate members and lossy numbers prevent verification. A change that would rewrite a legacy
+document throws `WorkspaceHookVerificationError` with `code: 'unsupported-encoding'`. Inspect the
+native document and save it in canonical JSON before retrying that change. A receipt-free migration
+still requires the exact `legacy.documentSha256` and matching callbacks.
+
+`prepareWorkspaceHooks(input)` returns an opaque, single-use plan for `applyPreparedWorkspaceHooks(plan, participant)`. Use this when a separate writer must commit its own layout, links and manifest with the hook settings. The caller preflights its own resources before starting. The package checks its snapshots again under the writer lock before calling the participant, including for a plan with zero changes.
 
 The prepared plan's `registrations` lists the harness, requested version, known previous version and action (`install`, `update`, or `current`). After a successful apply, the result lists the confirmed status (`installed`, `updated`, or `current`). An empty list means the batch requested no registration.
 
@@ -90,7 +110,7 @@ The prepared plan's `registrations` lists the harness, requested version, known 
 - Optional `await beforeCommit(operationId)` runs after native registration and hook writes, before the journal commits. Write the reversible marker or manifest here if it depends on native success. A rejection rolls back the protected documents and calls `finish` with `rollback`.
 - `await finish(operationId, 'commit' | 'rollback')` completes the recorded decision. It must be idempotent and able to handle an interrupted stage, including a rollback before the first participant write.
 
-The package journals the operation before staging and records the decision before calling `finish`. On restart, call `inspectWorkspaceHookOperation({root, accountHome?})`. Supply the account home if registration was possible: its journal can already exist before the project pointer is published. Account snapshots stay in the account's private transaction directory. If another project holds the account journal, inspection returns `pending: false` and `blockedBy: 'another-project'` without identifying that project. Resume recovery from the project where the transaction began. If pending, call `recoverWorkspaceHooks({root, targets, accountHome?}, participant)` with the recorded target selection and original participant. Include the original account home for registration and explicit account-scoped batches. Recovery refuses unknown file contents; it does not overwrite a concurrent edit. A missing journal or unrecognized partial native write requires reconciliation before retry. A participant with only in-memory undo cannot provide restart recovery.
+The package journals the operation before staging and records the decision before calling `finish`. On restart, call `inspectWorkspaceHookOperation({root, accountHome?})`. Supply the account home if registration was possible: its journal can already exist before the project pointer is published. Account snapshots stay in the account's private transaction directory. If another project holds the account journal, inspection returns `pending: false` and `blockedBy: 'another-project'` without identifying that project. Resume recovery from the project where the transaction began. If pending, call `recoverWorkspaceHooks({root, targets, accountHome?}, participant)` with the recorded target selection and original participant. Include the original account home for registration and explicit account-scoped batches. Recovery checks the saved file images even when the journal already records a terminal decision. Recovery refuses unknown file contents; it does not overwrite a concurrent edit. A missing journal or unrecognized partial native write requires reconciliation before retry. A participant with only in-memory undo cannot provide restart recovery.
 
 For a lost journal with a verified surviving pointer, pass the complete proof as `reconcile`
 in the batch recovery scope. If a participant was recorded, it must implement the read-only
