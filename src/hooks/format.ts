@@ -1,4 +1,4 @@
-import { createRequire } from 'node:module';
+import { layoutAdapterRegistry, loadHookFormat } from '../layout/registry.js';
 import type { HookEntry, HookTarget, Slot } from './hook-plan.js';
 import type { WorkspaceHookDiagnostic, WorkspacePreferences, WorkspaceRegistration, WorkspaceRegistrationPlan,
   WorkspaceRegistrationInspection, WorkspaceRegistrationStatus } from './options.js';
@@ -24,12 +24,10 @@ export interface HookFormat {
   append(list: unknown[], entry: HookEntry): void;
   entry(owner: string, event: string, command: string, matcher?: string): HookEntry;
 }
-const load = createRequire(import.meta.url);
-const formats = {
-  claude: () => (load('../layout/adapters/claude/hooks.js') as typeof import('../layout/adapters/claude/hooks.js')).hooks,
-  codex: () => (load('../layout/adapters/codex/hooks.js') as typeof import('../layout/adapters/codex/hooks.js')).hooks,
-  cursor: () => (load('../layout/adapters/cursor/hooks.js') as typeof import('../layout/adapters/cursor/hooks.js')).hooks,
-} satisfies Record<HookTarget,() => HookFormat>;
+export function isHookTarget(value: unknown): value is HookTarget {
+  return typeof value === 'string' && layoutAdapterRegistry.get(value)?.hooks !== undefined;
+}
+
 export function format(target: HookTarget): HookFormat {
-  return formats[target]();
+  return loadHookFormat(target);
 }

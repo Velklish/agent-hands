@@ -1,5 +1,5 @@
+import { descriptor } from './descriptor.js';
 import { readOnlyAgent, yamlValue } from '../../subagents.js';
-import { mergedMcpPath } from '../../adapter.js';
 import { renderMcpJson } from '../../mcp.js';
 function transpileCursor(a) {
     const fm = ['---', `name: ${yamlValue(a.name)}`, `description: ${yamlValue(a.description)}`];
@@ -10,11 +10,9 @@ function transpileCursor(a) {
     fm.push('---', '', String(a.prompt ?? ''));
     return fm.join('\n');
 }
-const target = 'cursor';
-const path = mergedMcpPath.cursor;
+const { configPath: path } = descriptor;
 export const adapter = {
-    target, skillsDir: '.cursor/skills', agentsDir: '.cursor/agents', ext: 'md',
-    renderAgent: transpileCursor, configPath: path, preservesServerSettings: true,
+    renderAgent: transpileCursor,
     renderMcp(servers) {
         return { file: { path, content: renderMcpJson(servers) }, document: { path, key: 'mcpServers', servers }, empty: !Object.keys(servers).length };
     },

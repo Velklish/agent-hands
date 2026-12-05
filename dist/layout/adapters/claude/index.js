@@ -1,5 +1,5 @@
+import { descriptor } from './descriptor.js';
 import { yamlValue } from '../../subagents.js';
-import { mergedMcpPath } from '../../adapter.js';
 import { renderMcpJson } from '../../mcp.js';
 const CLAUDE_TOOLS = new Map([
     ['read', 'Read'], ['grep', 'Grep'], ['glob', 'Glob'], ['bash', 'Bash'],
@@ -15,11 +15,9 @@ function transpileClaude(a) {
     fm.push('---', '', String(a.prompt ?? ''));
     return fm.join('\n');
 }
-const target = 'claude';
-const path = mergedMcpPath.claude;
+const { configPath: path } = descriptor;
 export const adapter = {
-    target, skillsDir: '.claude/skills', agentsDir: '.claude/agents', ext: 'md',
-    renderAgent: transpileClaude, configPath: path, preservesServerSettings: true,
+    renderAgent: transpileClaude,
     renderMcp(servers) {
         return { file: { path, content: renderMcpJson(servers) }, document: { path, key: 'mcpServers', servers }, empty: !Object.keys(servers).length };
     },

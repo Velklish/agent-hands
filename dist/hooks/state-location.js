@@ -1,5 +1,6 @@
 import { lstatSync, realpathSync } from 'node:fs';
 import path from 'node:path';
+export const hookStateDirectories = ['.agent-hands/hooks', '.agents/agent-hands/hooks'];
 export function physicalDirectory(root, directory) {
     const relative = path.relative(root, directory);
     let current = root;
@@ -19,8 +20,7 @@ export function hookStatePaths({ root, stateLocation = 'default' }) {
     if (stateLocation !== 'default' && stateLocation !== 'agents')
         throw new TypeError('Unknown hook state location');
     const base = realpathSync(root);
-    const standalone = path.join(base, '.agent-hands', 'hooks');
-    const agents = path.join(base, '.agents', 'agent-hands', 'hooks');
+    const [standalone, agents] = hookStateDirectories.map(directory => path.join(base, directory));
     const local = stateLocation === 'agents' ? agents : standalone;
     const alternate = stateLocation === 'agents' ? standalone : agents;
     const checkLocation = () => {

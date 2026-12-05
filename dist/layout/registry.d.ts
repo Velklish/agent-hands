@@ -1,0 +1,14 @@
+import type { HookFormat } from '../hooks/format.js';
+import type { LayoutAdapterDescriptor, LayoutAdapterRegistration, LayoutAdapterRegistry, LayoutAdapterRenderer, LayoutAgentResetAddress, LayoutTarget } from './adapter.js';
+export { legacyAgentResetEntry } from './adapters/opencode/descriptor.js';
+export declare const legacyAgentResetTarget: "opencode";
+export declare function isBuiltInLayoutTarget(target: string): boolean;
+export declare const rulesDir: (target: string) => string;
+export declare function pathsOverlap(left: string, right: string): boolean;
+export declare function isDocumentProperty(value: unknown): value is string;
+export declare function readAgentResetAddress(value: unknown): LayoutAgentResetAddress;
+export declare function sameAgentResetAddress(left: LayoutAgentResetAddress, right: LayoutAgentResetAddress): boolean;
+export declare function createLayoutAdapterRegistry<T extends string = never>(adapters?: readonly LayoutAdapterRegistration<T>[]): LayoutAdapterRegistry<LayoutTarget | T>;
+export declare const layoutAdapterRegistry: LayoutAdapterRegistry;
+export declare function loadRenderer(registry: LayoutAdapterRegistry<string>, descriptor: LayoutAdapterDescriptor<string>): LayoutAdapterRenderer;
+export declare function loadHookFormat(target: LayoutTarget): HookFormat;

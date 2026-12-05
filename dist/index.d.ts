@@ -1,6 +1,8 @@
 /// <reference types="node" preserve="true" />
 export { applyLayout, parseLayout, planLayout, readLayoutState, LayoutConflictError, LayoutMcpError } from './layout/plan.js';
-export type { LayoutFile, LayoutInput, LayoutPlan, LayoutResult, LayoutState, LayoutResource, LayoutNotice, LayoutApplyOptions, LayoutChangeSet, LayoutMcpPolicy, LayoutDiagnostic, LayoutRule } from './layout/plan.js';
+export type { LayoutFile, LayoutInput, LayoutPlan, LayoutResult, LayoutState, LayoutMcpKeyAddress, LayoutResource, LayoutNotice, LayoutApplyOptions, LayoutChangeSet, LayoutMcpPolicy, LayoutDiagnostic, LayoutRule } from './layout/plan.js';
+export { layoutAdapterRegistry, createLayoutAdapterRegistry } from './layout/registry.js';
+export type { LayoutTarget, LayoutAgentResetAddress, LayoutAdapterDescriptor, LayoutAdapterRegistration, LayoutAdapterRenderer, LayoutAdapterRegistry, McpContext, McpDocument, McpRendering } from './layout/adapter.js';
 export { planSharedMcpLayout, stageSharedMcpLayout, readSharedMcpState, SharedMcpLayoutError } from './layout/shared-mcp.js';
 export type { SharedMcpLayoutInput, SharedMcpLayoutPlan, SharedMcpState, SharedMcpPrevious, SharedMcpDiagnostic, SharedMcpChangeSet } from './layout/shared-mcp.js';
 export { createOutputWriter, copyEntries } from './layout/writer.js';

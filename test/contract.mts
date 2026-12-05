@@ -1,6 +1,9 @@
 import { applyLayout, parseLayout, planLayout, readLayoutState, type LayoutChangeSet, type LayoutInput, type LayoutPlan, type LayoutResult } from 'agent-hands';
 import { planWorkspaceHooks, applyWorkspaceHooks, recoverWorkspaceHooks, type WorkspaceHookDiagnostic, type WorkspaceHookInput, type WorkspaceHookResult } from 'agent-hands';
 import { freshenRepo, type FreshWarning } from 'agent-hands';
+import { createLayoutAdapterRegistry, layoutAdapterRegistry, type LayoutAgentResetAddress, type LayoutMcpKeyAddress, type LayoutAdapterDescriptor, type LayoutAdapterRegistration,
+  type LayoutAdapterRegistry, type LayoutAdapterRenderer, type LayoutApplyOptions, type LayoutDiagnostic,
+  type LayoutState, type LayoutTarget, type McpContext, type McpDocument, type McpRendering } from 'agent-hands';
 
 function renderFreshWarning(warning: FreshWarning): string {
   switch (warning.code) {
@@ -63,7 +66,7 @@ planLayout({...input,mcp:{path:'.custom'}});
 
 import { planSharedMcpLayout, stageSharedMcpLayout, readSharedMcpState, SharedMcpLayoutError,
   type SharedMcpLayoutInput, type SharedMcpLayoutPlan, type SharedMcpPrevious, type SharedMcpChangeSet,
-  type SharedMcpDiagnostic, type SharedMcpState, type LayoutState } from 'agent-hands';
+  type SharedMcpDiagnostic, type SharedMcpState } from 'agent-hands';
 
 const sharedInput: SharedMcpLayoutInput = {root:input.root,servers:[],mcp:{unowned:'preserve'}};
 const sharedPlan: SharedMcpLayoutPlan = planSharedMcpLayout(sharedInput);
@@ -82,3 +85,74 @@ planSharedMcpLayout({...sharedInput,mcp:{unowned:'adopt-identical'}});
 void stageSharedMcpLayout({root:input.root},previous);
 // @ts-expect-error Choose a single previous owner.
 void stageSharedMcpLayout(sharedPlan,{kind:'empty',state:receipt});
+
+const descriptor = {
+  target: 'fixture', skillsDir: '.fixture/skills', agentsDir: '.fixture/agents', ext: 'md',
+  configPath: '.fixture/mcp.json', mcpMerge: true, preservesServerSettings: false,
+  reportsInvalidTimeout: false, acceptsMcpReference: false, agentResets: false,
+} satisfies LayoutAdapterDescriptor<'fixture'>;
+const registration: LayoutAdapterRegistration<'fixture'> = {
+  descriptor,
+  load(): LayoutAdapterRenderer {
+    return {
+      renderAgent: agent => String(agent.prompt ?? ''),
+      renderMcp(servers: Record<string, unknown>, _context: McpContext): McpRendering {
+        const document: McpDocument = {path: descriptor.configPath, key: 'servers', servers};
+        return {file: {path: document.path, content: JSON.stringify({servers})}, document, empty: !Object.keys(servers).length};
+      },
+    };
+  },
+};
+type ExtendedTarget = LayoutTarget | 'fixture';
+const builtins: LayoutAdapterRegistry = layoutAdapterRegistry;
+const registry: LayoutAdapterRegistry<ExtendedTarget> = createLayoutAdapterRegistry([registration]);
+const listed: readonly LayoutAdapterDescriptor<ExtendedTarget>[] = registry.list();
+void listed;
+void builtins.get('unknown');
+const extendedInput: LayoutInput<ExtendedTarget> = {...input, target:'fixture'};
+const extendedPlan: LayoutPlan<ExtendedTarget> = planLayout(extendedInput, registry);
+const extendedState: LayoutState<ExtendedTarget> = readLayoutState(raw, registry);
+const extendedOptions: LayoutApplyOptions<ExtendedTarget> = {
+  stage(changes: LayoutChangeSet<ExtendedTarget>) {
+    const diagnostics: readonly LayoutDiagnostic<ExtendedTarget>[] = changes.diagnostics;
+    void diagnostics;
+  },
+};
+const extendedResult: Promise<LayoutResult<ExtendedTarget>> = applyLayout(extendedPlan, extendedState, extendedOptions);
+void extendedResult;
+void applyLayout(parseLayout(raw, registry), extendedState);
+const mcpAddress: LayoutMcpKeyAddress = {section:'settings',key:'servers'};
+const mcpReceipt: LayoutState<ExtendedTarget> = {target:'fixture',files:{},
+  serverKeys:{[descriptor.configPath]:{tool:'a'.repeat(64)}},
+  mcpKeyAddresses:{[descriptor.configPath]:mcpAddress}};
+void applyLayout(extendedPlan,readLayoutState(mcpReceipt,registry));
+// @ts-expect-error The selected registry determines available targets.
+planLayout({...input, target:'unregistered'}, registry);
+// @ts-expect-error Default operations cannot use a local target.
+planLayout(extendedInput);
+// @ts-expect-error An ownership receipt cannot widen the target type of a plan.
+void applyLayout(extendedPlan, {target:'unregistered', files:{}});
+// @ts-expect-error An apply callback cannot widen the target type of a plan.
+void applyLayout(extendedPlan, undefined, {stage: (_: LayoutChangeSet<'unregistered'>) => {}});
+// @ts-expect-error Local adapters cannot register command hook formats.
+const withHooks: LayoutAdapterRegistration<'fixture'> = {...registration, descriptor: {...descriptor, hooks:{path:'hooks.json', preferences:false, registration:false}}};
+void withHooks;
+
+const resetAddress: LayoutAgentResetAddress = {path:'.fixture/reset.json',section:'settings',key:'agents'};
+const resetRegistration: LayoutAdapterRegistration<'fixture'> = {
+  descriptor: {...descriptor,agentResets:true,agentResetAddress:resetAddress},
+  load: () => ({...registration.load(),agentResets: names => ({
+    ...resetAddress,entry:{disabled:true},servers:Object.fromEntries(names.map(name => [name,{disabled:true}])),
+  })}),
+};
+const resetRegistry = createLayoutAdapterRegistry([resetRegistration]);
+const resetState: LayoutState<ExtendedTarget> = {target:'fixture',files:{},agentResets:['probe'],agentResetAddress:resetAddress,
+  agentResetHashes:{probe:'66908b57b5b353bacc1d5eb1716bcc4c9c5bfb141c622180bbfc51d2fec68f35'}};
+void applyLayout(planLayout(extendedInput,resetRegistry),readLayoutState(resetState,resetRegistry));
+
+// @ts-expect-error Local reset support requires a declared address.
+const unspecifiedAddress: LayoutAdapterRegistration<'fixture'> = {...registration,descriptor:{...descriptor,agentResets:true}};
+// @ts-expect-error An adapter without reset support cannot claim an address.
+const unsupportedAddress: LayoutAdapterRegistration<'fixture'> = {...registration,descriptor:{...descriptor,agentResetAddress:resetAddress}};
+void unspecifiedAddress;
+void unsupportedAddress;

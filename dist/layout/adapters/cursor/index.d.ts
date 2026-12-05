@@ -1,2 +1,2 @@
-import { type LayoutAdapter } from '../../adapter.js';
-export declare const adapter: LayoutAdapter;
+import { type LayoutAdapterRenderer } from '../../adapter.js';
+export declare const adapter: LayoutAdapterRenderer;

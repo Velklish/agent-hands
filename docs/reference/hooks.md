@@ -17,7 +17,11 @@ target. A decision is `{target, action: "accept"}`, `{target, action: "release",
 
 ## From JavaScript
 
-Import the hook operations from `agent-hands`. Select `claude`, `codex` or `cursor`. OpenCode uses a plugin lifecycle and does not support this command-hook operation. Layout delivery does not enable hooks.
+Import the hook operations from `agent-hands`. Select `claude`, `codex` or `cursor`. Their descriptors in
+`layoutAdapterRegistry` expose the command hook path and capabilities. The Claude descriptor also
+declares preferences and plugin registration. The format must provide the methods needed to
+prepare, inspect and recover each declared operation before a hook change can begin. OpenCode uses
+a plugin lifecycle and does not support command hooks. Layout delivery does not enable hooks.
 
 A single request or an entire batch can set `stateLocation: "agents"` to keep workspace hook
 state in `.agents/agent-hands/hooks/`. Omit the option or set it to `"default"` to use

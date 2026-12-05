@@ -29,7 +29,33 @@ names each skipped resource without opening it. A selected skill still needs a r
 | Codex | `.codex/skills/`, `.codex/agents/` | `.codex/config.toml`, whole file; refuses a foreign file |
 | OpenCode | `.opencode/skills/`, `.opencode/agents/` | `opencode.json`, owned server keys |
 
-The adapter for the selected target renders its own format. Adapter renderers are internal.
+### Adapter registry
+
+`layoutAdapterRegistry.list()` returns the built-in descriptors. `get(target)` returns one descriptor
+or `undefined`. Both calls read immutable metadata without loading renderers or starting clients.
+Each descriptor declares the resource paths, agent extension, MCP capabilities and optional
+command hook capabilities. The standard CLI uses this registry.
+
+Use `createLayoutAdapterRegistry([{ descriptor, load }])` to add targets in a JavaScript or TypeScript
+caller. Supply the returned registry to `planLayout(input, registry)`, `parseLayout(value, registry)`
+and `readLayoutState(value, registry)`. The plan retains its registry for `applyLayout`. The built-in
+targets remain available in the extended registry. Local registrations cover layout only.
+
+`load()` supplies the agent and MCP renderers and, when declared, the inherited agent reset renderer.
+`renderMcp` returns the advertised config path and supplies a per-key document for key merging.
+The plan keeps its own copy of the renderer's output and ownership data. A renderer may reuse
+its working objects for another plan.
+Duplicate and reserved IDs, including `shared-mcp`, are refused with `TypeError`. Planning also refuses
+unknown targets, unsupported requested capabilities or a renderer that disagrees with its descriptor.
+Local output paths must be disjoint from other targets' claimed paths, including native workspace
+hook files and state. The registry checks equal, ancestor and descendant paths without regard
+to case. It also checks declared reset paths before loading renderers. Planning refuses resource
+files that collide with the selected MCP document.
+If the selected implementation is missing, planning reports the module loading error. The caller can
+still list descriptors and decode receipts without that implementation.
+
+### Rules
+
 Rules are copied in order to
 `.agents/rules/<target>/0001.md`, `.agents/rules/<target>/0002.md`, and so on. Select these files
 explicitly in the session; applying a layout does not instruct a running agent to read them.
@@ -68,7 +94,74 @@ flat document when removing verified keys is what empties it; `removeEmpty: 'kee
 OpenCode's `resetInheritedAgents` is an explicit option for project agent resets in its nested
 document; foreign resets are not adopted. Root MCP keys and inherited resets have separate ownership.
 
+### Local agent reset addresses
+
+A local registration with `agentResets: true` must specify `agentResetAddress`. A registration
+with `agentResets: false` omits it. The same address shape is exported for the descriptor
+and ownership state.
+
+```ts
+interface LayoutAgentResetAddress {
+  readonly path: string;
+  readonly section?: string;
+  readonly key: string;
+}
+```
+
+The path is relative to the workspace root with slash separators. It must be disjoint from
+resource directories, MCP files and other claimed outputs. The section, when present, selects
+an object within the document. The key selects the agent map within that object, or at the
+document root if the section is omitted. Reset writes require a regular file when the
+destination exists, with no symbolic links along the path or hard links to the file.
+
+The renderer must return the declared address. A plan for a reset-capable target captures the
+rendered document during planning, including the empty selection used for cleanup. The planned
+server map is converted to the JSON values that will be written. Before changing an owned name,
+apply verifies any existing value against the fingerprint in the previous receipt. A recipe
+update can replace an unchanged owned value. An edited value causes a refusal even if it matches
+the new recipe. Sibling sections and unowned entries are preserved.
+
+A local receipt includes the address and `agentResetHashes`, a map from each owned name to the
+SHA-256 of its written value serialized as JSON with sorted object keys.
+
+```json
+{
+  "target": "example",
+  "files": {},
+  "serverKeys": {},
+  "createdMcp": [],
+  "agentResets": ["probe"],
+  "agentResetAddress": {
+    "path": ".example/reset.json",
+    "section": "settings",
+    "key": "agents"
+  },
+  "agentResetHashes": {
+    "probe": "66908b57b5b353bacc1d5eb1716bcc4c9c5bfb141c622180bbfc51d2fec68f35"
+  }
+}
+```
+
+The reader checks the saved address against the selected descriptor, including after registry
+recreation. A local receipt with owned names and missing proof of the address or values can be
+decoded, and applying it fails before staging. OpenCode continues to use its original receipt
+shape. A historical receipt can omit `target` and authorize removal only at the top-level
+`agents` key of `.opencode/opencode.json`, with the historical value `{"disabled":true}`.
+
+```json
+{
+  "target": "opencode",
+  "files": {},
+  "serverKeys": {},
+  "createdMcp": [],
+  "agentResets": ["probe"]
+}
+```
+
 For ownership migration, `plan.mcpFingerprints` exposes native key hashes, not native records.
+The engine serializes the renderer's original map under its document key and uses an independent
+JSON copy for the merge and fingerprints. Prototype `toJSON()` methods apply, and a date contributes
+its serialized ISO string. Planning rejects serialization that changes the set of entry names.
 Compute legacy fingerprints from the previous source definitions, never by modifying the
 current on-disk entry. Report mode allows a key that already exactly matches the newly planned
 value to reconcile idempotently.
@@ -109,6 +202,35 @@ caller transaction. A refusal throws `SharedMcpLayoutError` with `diagnostic.cod
 `diagnostic.path`. Roll back all three together after interruption. To downgrade, stop the
 shared writer and restore the compatible v0.3.0 document and receipt snapshot before re-enabling
 the old writer. The two writers must never run together.
+
+### Local MCP key addresses
+
+The local per-key receipt binds the owned keys to the document path, optional section and map
+key used to write them. `LayoutState.mcpKeyAddresses` maps each path in `serverKeys` to a
+`LayoutMcpKeyAddress` with `section?: string` and `key: string`. Omit `section` for a map at the
+document root.
+
+```json
+{
+  "target": "example",
+  "files": {},
+  "serverKeys": {
+    ".example/mcp.json": {
+      "tool": "2d886e80f6d0255b2f68a839f93135df807a950e5f9cd7a764bed6c10008881d"
+    }
+  },
+  "createdMcp": [],
+  "mcpKeyAddresses": {
+    ".example/mcp.json": {"section": "settings", "key": "servers"}
+  }
+}
+```
+
+Apply checks the complete address against the plan before modifying owned keys, including
+after a registry is recreated. An older local receipt can be read without addresses. A request
+to manage its per-key entries requires address proof. Resource-only apply preserves the MCP
+ownership it receives. The built-in targets and the shared MCP output keep their existing
+receipt formats.
 
 ### Stage inside a caller transaction
 
@@ -166,8 +288,13 @@ does not read or write a state file. Matching output bytes do not prove ownershi
 file or key conflicts, or if an owned output changed since the previous application, the library
 refuses the conflicting change. Apply an empty selection with its previous state to retire that
 delivery. Files and ownership records from other targets are not part of that operation.
-`readLayoutState` rejects unknown per-key MCP ownership paths and paths belonging to a different
-target. Codex owns its whole configuration file and has no per-key MCP ownership.
+`readLayoutState` uses descriptors to reject unknown target IDs, unknown per-key MCP paths and
+per-key paths belonging to another target. The Claude descriptor accepts the historical `.mcp.json`
+path. Codex owns its whole configuration file. A receipt with a target can contain `agentResets`
+only if its descriptor declares that capability. For an older receipt without a target, the
+reader still accepts known per-key paths. Applying a receipt checks
+its file and per-key paths against the selected adapter before staging or publishing ownership,
+including paths that the selected scope would retain.
 
 On POSIX systems copied resources mirror the source's executable status. A change of executable
 status counts as an update even when the bytes are unchanged. If a permission change fails,

@@ -1,5 +1,6 @@
+import { descriptor } from './descriptor.js';
 import { type AgentDefinition, yamlValue } from '../../subagents.js';
-import { mergedMcpPath, type LayoutAdapter } from '../../adapter.js';
+import { type LayoutAdapterRenderer } from '../../adapter.js';
 import { renderMcpJson } from '../../mcp.js';
 
 const CLAUDE_TOOLS = new Map([
@@ -18,11 +19,9 @@ function transpileClaude(a: AgentDefinition) {
 }
 
 
-const target = 'claude';
-const path = mergedMcpPath.claude;
-export const adapter: LayoutAdapter = {
-  target, skillsDir: '.claude/skills', agentsDir: '.claude/agents', ext: 'md',
-  renderAgent: transpileClaude, configPath: path, preservesServerSettings: true,
+const {configPath: path} = descriptor;
+export const adapter: LayoutAdapterRenderer = {
+  renderAgent: transpileClaude,
   renderMcp(servers) {
     return { file: { path, content: renderMcpJson(servers) }, document: { path, key: 'mcpServers', servers }, empty: !Object.keys(servers).length };
   },

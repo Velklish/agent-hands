@@ -3,6 +3,13 @@
 ## Unreleased
 
 - Stage root `.mcp.json` changes independently of a harness and migrate verified Claude server keys into a separate ownership receipt.
+- Discover layout and command hook capabilities through one adapter registry. Register local renderers for the layout API and read existing receipts through metadata alone.
+- Refuse overlapping adapter outputs and incompatible retained ownership before writing. Keep each plan's rendered output independent and verify complete command hook capabilities.
+- Bind local agent reset ownership to the declared path, section and key across registry recreation. Continue reading and emitting historical OpenCode reset receipts.
+- Fingerprint written local reset values so renderer updates preserve user edits. Reject linked reset outputs before reading their bytes.
+- Calculate MCP fingerprints from the JSON values used for per-key writes.
+- Bind local per-key MCP receipts to their section and map key before allowing updates or cleanup.
+- Preserve renderer `toJSON()` output in per-key layout writes and receipts, and reject changes to the entry names during serialization.
 
 ## 0.3.0
 

@@ -7,7 +7,8 @@ import { SHARED_DIR, validateSkill } from './skills.js';
 import { stageContent } from './content.js';
 import { readRule, selectRuleEntries } from './rule-files.js';
 import { mergeMcpServers, object, resolveEnvironment, sameServerConfig, serverHash, valueEnvironmentNames, writeToolRecord } from './mcp.js';
-import { isMergedMcpPath, isTarget, mcpReporter } from './adapter.js';
+import { mcpReporter } from './adapter.js';
+import { isBuiltInLayoutTarget, isDocumentProperty, layoutAdapterRegistry, legacyAgentResetEntry, legacyAgentResetTarget, loadRenderer, pathsOverlap, readAgentResetAddress, rulesDir, sameAgentResetAddress } from './registry.js';
 import { LayoutMcpError, readMcpPolicy } from './mcp-policy.js';
 export class LayoutConflictError extends Error {
     output;
@@ -22,7 +23,6 @@ export class LayoutConflictError extends Error {
 }
 const planBrand = Symbol('layout plan');
 const applications = new WeakMap();
-const rulesDir = (target) => `.agents/rules/${target}`;
 function list(input, key) {
     const value = input[key];
     if (!Array.isArray(value))
@@ -52,12 +52,14 @@ function sourceLabel(value) {
         throw new TypeError('Expected a source label');
     return value;
 }
-export function prepare(value, select) {
+export function prepare(value, registry) {
     const input = fields(value, 'layout', ['root', 'target', 'skills', 'sharedDirs', 'servers', 'subagents', 'rules', 'rulesMode', 'env', 'writeTools', 'supportingFiles', 'scope', 'mcp']);
     const { root } = input;
     if (typeof root !== 'string' || !path.isAbsolute(root))
         throw new TypeError('Expected an absolute workspace root');
-    const adapter = select(input.target);
+    const adapter = typeof input.target === 'string' ? registry.get(input.target) : undefined;
+    if (!adapter)
+        throw new TypeError('Unsupported layout target');
     const scope = input.scope === undefined ? 'all' : input.scope;
     if (scope !== 'all' && scope !== 'resources' && scope !== 'mcp')
         throw new TypeError('Invalid layout scope');
@@ -65,12 +67,13 @@ export function prepare(value, select) {
     if (rulesMode !== 'copy' && rulesMode !== 'select')
         throw new TypeError('Invalid layout rule mode');
     const policy = readMcpPolicy(input.mcp);
-    if (policy.mode === 'merge' && !isMergedMcpPath(adapter.configPath, adapter.target))
+    if (policy.mode === 'merge' && !adapter.mcpMerge)
         throw new TypeError('Target does not support per-key MCP ownership');
     if (policy.resetInheritedAgents && !adapter.agentResets)
         throw new TypeError('Target does not support inherited agent resets');
     if ((policy.comments !== undefined || policy.transportReference !== undefined) && !adapter.acceptsMcpReference)
         throw new TypeError('Target does not support MCP comments or a transport reference');
+    const renderer = loadRenderer(registry, adapter);
     const diagnostics = [];
     const report = mcpReporter(adapter, policy, diagnostics);
     const supportingFiles = input.supportingFiles ?? 'strict';
@@ -150,7 +153,7 @@ export function prepare(value, select) {
                     stage(file.rel, file.content, file.executable, origin ?? src);
                     remember(file.rel, path.relative(dest, file.rel), owner);
                 }
-            } }, adapter, { skills, sharedDirs, subagents });
+            } }, adapter, renderer, { skills, sharedDirs, subagents });
     if (rulesMode === 'copy')
         for (const [index, rule] of rules.entries()) {
             const bytes = readRule(rule.file);
@@ -168,17 +171,58 @@ export function prepare(value, select) {
                 throw new Error(`Output collision: ${dir} is a parent of ${rel}`);
         }
     }
-    const mcp = scope === 'resources' ? undefined : adapter.renderMcp(resolved, { policy, literal, report, watchSource: check => sources.push(check) });
+    assertNoOutputCollision(adapter.configPath, entries.values());
+    const rendering = scope === 'resources' ? undefined : renderer.renderMcp(resolved, { policy, literal, report, watchSource: check => sources.push(check) });
+    const mcp = rendering && snapshotMcpRendering(rendering);
+    if (scope !== 'resources' && (mcp?.file?.path !== adapter.configPath
+        || (mcp.document && (!adapter.mcpMerge || mcp.document.path !== adapter.configPath))
+        || (!mcp.document && adapter.mcpMerge && policy.mode !== 'replace'))) {
+        throw new TypeError(`MCP rendering does not match layout descriptor: ${adapter.target}`);
+    }
     const files = [...entries.values(), ...(mcp && (!mcp.empty || policy.emitEmpty) ? [mcp.file] : [])];
     const mcpFingerprints = mcp?.document && { path: mcp.document.path, current: hashEntries(mcp.document.servers), ...(mcp.legacyHashes && { legacy: mcp.legacyHashes }) };
     const result = { [planBrand]: true, root, files: files.map(f => ({ ...f, content: typeof f.content === 'string' ? f.content : Buffer.from(f.content) })),
         resources: [...resources.values()], notices, diagnostics: structuredClone(diagnostics), ...(mcpFingerprints && { mcpFingerprints }),
         ...(rules.length ? { rules: rules.map(row => row.file) } : {}), ...(requiredVars.length ? { requiredVars } : {}), ...(writeTools ? { writeTools } : {}) };
-    const resets = scope !== 'resources' && policy.resetInheritedAgents ? adapter.agentResets?.(subagents.map(agent => agent.name)) : undefined;
-    applications.set(result, { adapter, root, entries: files, mcp: policy.mode === 'replace' ? undefined : mcp?.document, resets, policy, scope, rulesMode, diagnostics,
+    const resetAddress = adapter.agentResetAddress;
+    const resets = scope !== 'resources' && resetAddress
+        ? renderAgentResets(renderer, policy.resetInheritedAgents ? subagents.map(agent => agent.name) : [], resetAddress) : undefined;
+    if (resets && adapter.target === legacyAgentResetTarget &&
+        Object.values(resets.servers).some(value => !sameServerConfig(value, legacyAgentResetEntry))) {
+        throw new TypeError('OpenCode reset rendering must match its historical reset value');
+    }
+    const document = policy.mode === 'replace' ? undefined : mcp?.document;
+    const mcpKeyAddress = document && !isBuiltInLayoutTarget(adapter.target)
+        ? readMcpKeyAddress({ section: document.section, key: document.key }) : undefined;
+    applications.set(result, { registry, adapter, root, entries: files, mcp: document, mcpKeyAddress, resets, policy, scope, rulesMode, diagnostics,
         checkSources: () => { for (const check of sources)
             check(); } });
     return result;
+}
+function assertNoOutputCollision(rel, entries) {
+    for (const file of entries) {
+        if (pathsOverlap(rel, file.path))
+            throw new TypeError(`Output collision: ${rel} overlaps ${file.path}`);
+    }
+}
+function snapshotMcpDocument({ path, schema, section, key, servers }) {
+    if (!object(servers))
+        throw new TypeError('Expected a map of MCP or agent reset values');
+    const names = Object.keys(servers);
+    // Serialize under the document key so toJSON receives the same key as in the preview.
+    const serialized = JSON.parse(JSON.stringify({ [key]: servers }));
+    const materialized = Object.hasOwn(serialized, key) ? serialized[key] : undefined;
+    if (!object(materialized) || Object.keys(materialized).length !== names.length ||
+        names.some(name => !Object.hasOwn(materialized, name))) {
+        throw new TypeError('Expected JSON to preserve all MCP or agent reset names');
+    }
+    return { path, schema, section, key, servers: materialized };
+}
+function snapshotMcpRendering({ file, document, empty, legacyHashes }) {
+    const { path, content, executable } = file;
+    return { file: { path, content: typeof content === 'string' ? content : Buffer.from(content),
+            ...(executable !== undefined && { executable }) }, document: document && snapshotMcpDocument(document),
+        empty, legacyHashes: legacyHashes && { ...legacyHashes } };
 }
 function hashEntries(entries) {
     return Object.fromEntries(Object.entries(entries).map(([name, entry]) => [name, serverHash(entry)]));
@@ -287,10 +331,13 @@ function collectWriteTools(value, servers) {
         return [...new Set(stringList(entry.write, `Expected write tool names for ${server}`))].map(tool => ({ server, tool }));
     });
 }
-export function destination(root, rel) {
+function assertRelativeOutput(rel) {
     if (path.posix.isAbsolute(rel) || path.win32.isAbsolute(rel) || rel.split('/').some(s => !s || s === '.' || s === '..' || s.includes('\\'))) {
         throw new Error(`Output escapes the root: ${rel}`);
     }
+}
+export function destination(root, rel) {
+    assertRelativeOutput(rel);
     let file = root;
     for (const part of rel.split('/')) {
         file = path.join(file, part);
@@ -307,14 +354,23 @@ export function readHashes(value) {
         return [name, hash];
     }));
 }
-export function readLayoutState(value) {
-    const { target, files, serverKeys, createdMcp, agentResets } = fields(value, 'ownership state', ['target', 'files', 'serverKeys', 'createdMcp', 'agentResets']);
-    if (target !== undefined && !isTarget(target))
+function readMcpKeyAddress(value) {
+    const { section, key } = fields(value, 'MCP key address', ['section', 'key']);
+    if (!isDocumentProperty(key) || (section !== undefined && !isDocumentProperty(section))) {
+        throw new TypeError('Invalid MCP key address');
+    }
+    return { ...(section !== undefined && { section }), key };
+}
+export function readLayoutState(value, registry = layoutAdapterRegistry) {
+    const { target, files, serverKeys, createdMcp, mcpKeyAddresses, agentResets, agentResetAddress, agentResetHashes } = fields(value, 'ownership state', ['target', 'files', 'serverKeys', 'createdMcp', 'mcpKeyAddresses', 'agentResets', 'agentResetAddress', 'agentResetHashes']);
+    const adapter = typeof target === 'string' ? registry.get(target) : undefined;
+    if (target !== undefined && !adapter)
         throw new TypeError('Invalid ownership target');
+    const adapters = adapter ? [adapter] : registry.list();
     const ownedFiles = readHashes(files);
     const keyMap = serverKeys === undefined ? {} : fields(serverKeys, 'MCP ownership', object(serverKeys) ? Object.keys(serverKeys) : []);
     const ownedKeys = Object.fromEntries(Object.entries(keyMap).map(([rel, hashes]) => {
-        if (!isMergedMcpPath(rel, target))
+        if (!adapters.some(candidate => ownsMcpKeys(candidate, rel)))
             throw new TypeError(`Invalid MCP state path: ${rel}`);
         return [rel, readHashes(hashes)];
     }));
@@ -323,17 +379,39 @@ export function readLayoutState(value) {
         if (!Object.hasOwn(ownedKeys, rel))
             throw new TypeError(`Untracked created MCP path: ${rel}`);
     }
+    const ownedPaths = Object.keys(ownedKeys);
+    const addresses = mcpKeyAddresses === undefined ? undefined : fields(mcpKeyAddresses, 'MCP key addresses', ownedPaths);
+    if (addresses && (!adapter?.mcpMerge || isBuiltInLayoutTarget(adapter.target) || Object.keys(addresses).length !== ownedPaths.length)) {
+        throw new TypeError('MCP key addresses require a local target and exactly its owned paths');
+    }
+    const ownedAddresses = addresses && Object.fromEntries(Object.entries(addresses).map(([rel, address]) => [rel, readMcpKeyAddress(address)]));
     const resets = agentResets === undefined ? undefined : stringList(agentResets, 'Expected an array of agent reset names');
     if (resets) {
-        if (target !== undefined && target !== 'opencode')
+        if (adapter && !adapter.agentResets)
             throw new TypeError('Invalid ownership target for inherited agent resets');
         const seen = new Set();
         for (const name of resets)
             unique(seen, segment(name, 'agent reset'), 'agent reset');
     }
-    return { ...(target === undefined ? {} : { target }), files: ownedFiles, serverKeys: ownedKeys, createdMcp: created, ...(resets && { agentResets: resets }) };
+    const resetAddress = agentResetAddress === undefined ? undefined : readAgentResetAddress(agentResetAddress);
+    if (resetAddress && (!resets || !adapter?.agentResetAddress || !sameAgentResetAddress(resetAddress, adapter.agentResetAddress))) {
+        throw new TypeError('Agent reset address does not match the ownership target');
+    }
+    const resetHashes = agentResetHashes === undefined ? undefined : readHashes(agentResetHashes);
+    if (resetHashes && (!resetAddress || !resets || adapter?.target === legacyAgentResetTarget ||
+        Object.keys(resetHashes).length !== resets.length || resets.some(name => !Object.hasOwn(resetHashes, name)))) {
+        throw new TypeError('Invalid agent reset ownership hashes');
+    }
+    return { ...(adapter && { target: adapter.target }), files: ownedFiles, serverKeys: ownedKeys, createdMcp: created,
+        ...(ownedAddresses && { mcpKeyAddresses: ownedAddresses }),
+        ...(resets && { agentResets: resets }), ...(resetAddress && { agentResetAddress: resetAddress }),
+        ...(resetHashes && { agentResetHashes: resetHashes }) };
+}
+function ownsMcpKeys(adapter, rel) {
+    return adapter.mcpMerge && adapter.configPath === rel;
 }
 export async function applyLayout(plan, previous = { files: {} }, options) {
+    // The private entry was stored with this plan and the same target type.
     const application = applications.get(plan);
     if (!application)
         throw new Error('Expected a plan returned by planLayout');
@@ -345,15 +423,42 @@ export async function applyLayout(plan, previous = { files: {} }, options) {
         throw new TypeError('Expected an ownership publisher');
     if (requestedStage && publishOwnership)
         throw new TypeError('Choose layout staging or ownership publication');
-    const { root, entries, mcp, adapter, scope, rulesMode, policy, resets } = application;
+    const { registry, root, entries, mcp, mcpKeyAddress, adapter, scope, rulesMode, policy, resets } = application;
     if (!lstatSync(root, { throwIfNoEntry: false })?.isDirectory())
         throw new Error(`Expected a regular workspace root: ${root}`);
     application.checkSources();
-    const state = readLayoutState(previous);
+    const state = readLayoutState(previous, registry);
     if (state.target !== undefined && state.target !== adapter.target)
         throw new Error(`Ownership belongs to ${state.target}`);
-    if (state.agentResets?.length && !adapter.agentResets)
+    if (state.agentResets && !adapter.agentResets)
         throw new Error('Invalid target for inherited agent reset state');
+    const legacyResets = adapter.target === legacyAgentResetTarget;
+    if (state.agentResets?.length && !legacyResets) {
+        if (!state.agentResetAddress)
+            throw new TypeError('Unproven agent reset address in ownership state');
+        if (!state.agentResetHashes)
+            throw new TypeError('Unproven agent reset values in ownership state');
+    }
+    const checkMcpAddress = scope !== 'resources' && !isBuiltInLayoutTarget(adapter.target);
+    for (const rel of Object.keys(state.serverKeys ?? {})) {
+        if (!ownsMcpKeys(adapter, rel))
+            throw new TypeError(`Invalid MCP state path: ${rel}`);
+        if (!checkMcpAddress)
+            continue;
+        if (!mcpKeyAddress)
+            throw new TypeError(`Invalid MCP state path: ${rel}`);
+        const saved = state.mcpKeyAddresses?.[rel];
+        if (!saved)
+            throw new TypeError(`Unproven MCP key address in ownership state: ${rel}`);
+        if (saved.section !== mcpKeyAddress.section || saved.key !== mcpKeyAddress.key)
+            throw new TypeError(`MCP key address does not match the layout plan: ${rel}`);
+    }
+    const ownDirectories = [adapter.skillsDir, adapter.agentsDir, rulesDir(adapter.target)];
+    for (const rel of Object.keys(state.files)) {
+        if (rel !== adapter.configPath && !ownDirectories.some(dir => rel.startsWith(dir + '/')))
+            throw new Error(`Invalid ownership path: ${rel}`);
+        assertRelativeOutput(rel);
+    }
     const touchedFiles = Object.fromEntries(Object.entries(state.files).filter(([rel]) => {
         if (scope === 'mcp')
             return rel === adapter.configPath;
@@ -374,24 +479,23 @@ export async function applyLayout(plan, previous = { files: {} }, options) {
             return null;
         if (!stat.isFile())
             throw new Error(`Output conflict: ${rel}`);
-        return `${stat.mode}:${stat.nlink}:${sha256(readFileSync(file))}`;
+        if (rel === resets?.path && stat.nlink !== 1)
+            throw new Error(`Refusing hard-linked output: ${rel}`);
+        const bytes = readFileSync(file);
+        return { bytes, fingerprint: `${stat.mode}:${stat.nlink}:${sha256(bytes)}` };
     };
     const watch = (rel) => { if (!watched.has(rel))
-        watched.set(rel, snapshot(rel)); };
+        watched.set(rel, snapshot(rel)?.fingerprint ?? null); };
     const assertCurrent = () => {
         if (!lstatSync(root, { throwIfNoEntry: false })?.isDirectory())
             throw new Error(`Expected a regular workspace root: ${root}`);
         application.checkSources();
         for (const [rel, before] of watched)
-            if (snapshot(rel) !== before)
+            if ((snapshot(rel)?.fingerprint ?? null) !== before)
                 throw new Error(`Stale output: ${rel}`);
     };
-    for (const rel of Object.keys(touchedFiles)) {
-        if (![adapter.skillsDir, adapter.agentsDir, rulesDir(adapter.target)].some(dir => rel.startsWith(dir + '/'))
-            && !(rel === adapter.configPath && !mcp))
-            throw new Error(`Invalid ownership path: ${rel}`);
+    for (const rel of Object.keys(touchedFiles))
         watch(rel);
-    }
     for (const file of entries) {
         const abs = destination(root, file.path);
         if (file.path === mcp?.path)
@@ -436,20 +540,29 @@ export async function applyLayout(plan, previous = { files: {} }, options) {
         }
     }
     let nextResets = state.agentResets;
-    if (scope !== 'resources' && (resets || state.agentResets?.length)) {
-        const document = resets ?? adapter.agentResets?.([]);
-        if (!document)
-            throw new Error('Invalid inherited agent reset state');
-        watch(document.path);
-        const reset = planAgentResets(root, document, state.agentResets ?? [], adapter.target);
-        nextResets = reset.owned;
+    let nextResetHashes = state.agentResetHashes;
+    if (resets && (policy.resetInheritedAgents || state.agentResets?.length)) {
+        const before = snapshot(resets.path);
+        watched.set(resets.path, before?.fingerprint ?? null);
+        const previousHashes = legacyResets
+            ? Object.fromEntries((state.agentResets ?? []).map(name => [name, serverHash(legacyAgentResetEntry)]))
+            : state.agentResetHashes ?? {};
+        const reset = planAgentResets(before?.bytes.toString('utf8') ?? null, resets, previousHashes, adapter.target);
+        nextResets = Object.keys(reset.hashes);
+        nextResetHashes = reset.hashes;
         if (reset.content !== undefined) {
-            writer.stage(document.path, reset.content, { adopt: true });
-            writer.released.add(document.path);
-            extra.push(document.path);
+            writer.stage(resets.path, reset.content, { adopt: true });
+            writer.released.add(resets.path);
+            extra.push(resets.path);
         }
     }
-    const nextState = (files) => ({ target: adapter.target, files: { ...retainedFiles, ...files }, serverKeys, createdMcp: [...created], ...(nextResets && { agentResets: nextResets }) });
+    const resetAddress = legacyResets ? undefined : adapter.agentResetAddress;
+    const nextMcpAddresses = scope === 'resources' ? state.mcpKeyAddresses
+        : mcp && mcpKeyAddress && Object.hasOwn(serverKeys, mcp.path) ? { [mcp.path]: { ...mcpKeyAddress } } : undefined;
+    const nextState = (files) => ({ target: adapter.target, files: { ...retainedFiles, ...files },
+        serverKeys, createdMcp: [...created], ...(nextMcpAddresses && { mcpKeyAddresses: structuredClone(nextMcpAddresses) }),
+        ...(nextResets && { agentResets: nextResets,
+            ...(resetAddress && { agentResetAddress: { ...resetAddress }, agentResetHashes: { ...nextResetHashes } }) }) });
     if (requestedStage) {
         writer.preflight();
         const finalFiles = Object.fromEntries(writer.staged.filter(file => !writer.released.has(file.rel)).map(file => [file.rel, file.newHash]));
@@ -515,16 +628,24 @@ function planMcp(root, mcp, previous, created, policy, target, diagnostics) {
     const ownedRemoval = policy.removeEmpty === 'owned-keys' && !mcp.section && previousNames.some(name => old && Object.hasOwn(old, name));
     const remove = !!stat && policy.removeEmpty !== 'keep' && (created || ownedRemoval) && emptyScope && (!mcp.section
         || Object.keys(doc).every(k => k === mcp.section || (k === '$schema' && doc[k] === mcp.schema)));
-    return { hashes: Object.fromEntries(merged.owned.map(name => [name, serverHash(mcp.servers[name])])), changed: !sameServerConfig(next, doc), content,
+    return { hashes: Object.fromEntries(merged.owned.map(name => [name, serverHash(merged.servers[name])])), changed: !sameServerConfig(next, doc), content,
         created: !stat, remove };
 }
-function planAgentResets(root, document, previous, target) {
-    if (!Object.keys(document.servers).length && !previous.length)
-        return { owned: [] };
-    const file = destination(root, document.path);
-    const before = lstatSync(file, { throwIfNoEntry: false }) ? readFileSync(file, 'utf8') : null;
-    if (before === null && !Object.keys(document.servers).length)
-        return { owned: [] };
+function renderAgentResets(renderer, names, address) {
+    const document = renderer.agentResets?.(names);
+    if (!document)
+        throw new TypeError('Invalid inherited agent reset rendering');
+    const snapshot = snapshotMcpDocument(document);
+    if (!sameAgentResetAddress(snapshot, address) || Object.keys(snapshot.servers).some(name => !names.includes(name))) {
+        throw new TypeError('Agent reset rendering does not match the declared address or selected agents');
+    }
+    return snapshot;
+}
+function planAgentResets(before, document, previousHashes, target) {
+    const previous = Object.keys(previousHashes);
+    const desired = Object.keys(document.servers);
+    if (!desired.length && (before === null || !previous.length))
+        return { hashes: {} };
     const invalid = (reason) => new LayoutMcpError(`${document.path}: ${reason}`, { code: 'invalid-document', target, path: document.path, reason });
     let input;
     try {
@@ -535,17 +656,26 @@ function planAgentResets(root, document, previous, target) {
     }
     if (!object(input))
         throw invalid('expected a configuration object');
-    const old = input[document.key];
+    const { section, key } = document;
+    const existing = section === undefined ? input : input[section];
+    if (existing !== undefined && !object(existing))
+        throw invalid('expected a reset section');
+    const scope = existing ?? {};
+    const old = scope[key];
     if (old !== undefined && !object(old))
         throw invalid('expected an agent map');
-    for (const name of new Set([...previous, ...Object.keys(document.servers)])) {
-        if (old && Object.hasOwn(old, name) && !sameServerConfig(old[name], document.entry)) {
+    for (const name of new Set([...previous, ...desired])) {
+        const expected = Object.hasOwn(previousHashes, name) ? previousHashes[name] : serverHash(document.servers[name]);
+        if (old && Object.hasOwn(old, name) && serverHash(old[name]) !== expected) {
             throw new LayoutMcpError(`${document.path}: edited agent reset: ${name}`, { code: 'edited-agent-reset', target, path: document.path, server: name });
         }
     }
-    const merged = mergeMcpServers(input, document.servers, previous, { key: document.key });
+    const merged = mergeMcpServers(scope, document.servers, previous, { key });
     if (!Object.keys(merged.servers).length)
-        delete merged.document[document.key];
-    const content = sameServerConfig(input, merged.document) ? undefined : `${JSON.stringify(merged.document, null, 2)}\n`;
-    return { owned: merged.owned, content };
+        delete merged.document[key];
+    const next = section === undefined ? merged.document
+        : existing !== undefined || Object.keys(merged.document).length ? { ...input, [section]: merged.document } : input;
+    const content = sameServerConfig(input, next) ? undefined : `${JSON.stringify(next, null, 2)}\n`;
+    const hashes = Object.fromEntries(merged.owned.map(name => [name, serverHash(merged.servers[name])]));
+    return { hashes, content };
 }

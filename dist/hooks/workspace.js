@@ -1,18 +1,18 @@
 import path from 'node:path';
 import { lstatSync, mkdirSync, readdirSync, realpathSync, renameSync, rmdirSync } from 'node:fs';
 import { isDeepStrictEqual } from 'node:util';
-import { isTarget } from '../layout/adapter.js';
-import { format } from './format.js';
+import { layoutAdapterRegistry } from '../layout/registry.js';
+import { format, isHookTarget } from './format.js';
 import { confirmedHookIntents, inspectHookOwnership, prepareHookDocument } from './hook-delivery.js';
 import { assertHookOperationIdle, commitHookOperation, commitWithParticipant, findHookOperation, inspectOrphanedHookOperation, reconcileOrphanedHookOperation, recoverWithParticipant, recoverHookOperation, withAccountLock, withHookStateLock } from './hook-operation.js';
 import { snapshot } from './hook-journal.js';
 import { hookStatePaths, hookStateScope, physicalDirectory } from './state-location.js';
 import { sha256 } from '../layout/fs.js';
-const commandTargets = ['claude', 'codex', 'cursor'];
+const commandTargets = layoutAdapterRegistry.list().map(({ target }) => target).filter(isHookTarget);
 const registrationParts = ['marketplaces', 'installations', 'localSettings', 'accountSettings', 'registration'];
 function locations(input) {
     const { target } = input;
-    if (!isTarget(target) || target === 'opencode')
+    if (!isHookTarget(target))
         throw new TypeError('Unsupported workspace command hook target');
     const { base, local, checkLocation } = hookStatePaths(input);
     checkLocation();
@@ -301,7 +301,8 @@ export function inspectWorkspaceHookOperation(input) {
     const targets = commandTargets.filter(target => recorded.targets.includes(path.join(local, target, 'ownership.json')));
     if (!targets.length)
         throw new Error('Unrecognized workspace operation targets');
-    const registrationPath = targets.includes('claude') ? format('claude').registrationPath?.(local) : undefined;
+    const registrationTarget = targets.find(target => layoutAdapterRegistry.get(target)?.hooks?.registration);
+    const registrationPath = registrationTarget && format(registrationTarget).registrationPath?.(local);
     const registration = registrationPath !== undefined && recorded.targets.includes(registrationPath);
     const accountScoped = recorded.pointers.length === 2;
     let reconciliation;
