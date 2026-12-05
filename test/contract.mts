@@ -1,6 +1,45 @@
 import { applyLayout, parseLayout, planLayout, readLayoutState, type LayoutChangeSet, type LayoutInput, type LayoutPlan, type LayoutResult } from 'agent-hands';
 import { planWorkspaceHooks, applyWorkspaceHooks, recoverWorkspaceHooks, type WorkspaceHookDiagnostic, type WorkspaceHookInput, type WorkspaceHookResult } from 'agent-hands';
 import { freshenRepo, type FreshWarning } from 'agent-hands';
+import { artifactLayout, type ArtifactLayout, type LayoutArtifactEntry, type LayoutArtifactIdentity,
+  type LayoutArtifactRejection, type LayoutArtifactStore, type LayoutArtifactVerification, type OutputArtifacts,
+  type StagedOutput } from 'agent-hands';
+
+const artifactStore: LayoutArtifactStore = {
+  root: '/example', artifacts: '/example/artifacts', renderer: '1',
+  reject(reason: LayoutArtifactRejection) { throw new Error(reason); },
+};
+const artifacts: ArtifactLayout = artifactLayout(['example'], artifactStore);
+const writerArtifacts: OutputArtifacts = artifacts;
+void writerArtifacts;
+const plannedEntries = (staged: readonly StagedOutput[]) => {
+  const entries: readonly LayoutArtifactEntry[] = [...staged, { rel: 'example/file', newHash: 'expected', buf: 'bytes' }];
+  const identity: LayoutArtifactIdentity | null = artifacts.identify('example', entries);
+  if (!identity) return;
+  const verified: LayoutArtifactVerification = artifacts.verifyPublished('example', entries, identity.target);
+  switch (verified.status) {
+    case 'incomplete': {
+      const missing: readonly string[] = verified.missing;
+      void missing;
+      verified.assertCurrent();
+      break;
+    }
+    case 'missing':
+    case 'verified':
+      verified.assertCurrent();
+      break;
+    case 'conflict':
+      void verified.code;
+      // @ts-expect-error Conflicts carry no verification guard.
+      verified.assertCurrent();
+      break;
+    default: {
+      const exhaustive: never = verified;
+      return exhaustive;
+    }
+  }
+};
+void plannedEntries;
 
 function renderFreshWarning(warning: FreshWarning): string {
   switch (warning.code) {

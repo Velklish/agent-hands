@@ -40,6 +40,8 @@ Keep the state file in a trusted directory outside the workspace. Use one file p
 
 If writing or renaming the ownership record fails, `apply` rolls back file changes before returning the error. On POSIX, where private staging is available on the same filesystem, it moves empty parents back with their original permissions. For process interruptions, see [manual recovery](docs/reference/layout.md#recover-an-interrupted-cli-apply) before retrying.
 
+Callers that publish shared snapshots can use `artifactLayout().identify` to compute an address and `verifyPublished` to inspect a snapshot before reuse. See [shared artifact snapshots](docs/reference/layout.md#shared-artifact-snapshots) for the address format and verification results.
+
 ## Manage workspace hooks
 
 From a fresh consuming project, run the [bundled example](examples/hooks.mjs). It creates a sample workspace and a single configuration for Codex and Cursor.

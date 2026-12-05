@@ -116,8 +116,7 @@ For a caller-owned transaction, pass an `OutputMutations` sink as the third argu
 Its `write`, `remove` and `bind` methods receive absolute paths. Each method must record a
 reversible change and make it visible before returning. The sink owns commit and rollback.
 Pass secure output paths in the second argument's `paths` set. `artifactLayout` groups prepared
-files into immutable snapshots in a caller-owned store. Its `prepare(group, writer.staged)`
-publishes the snapshot and returns its path, leaving the workspace alias alone until `apply`.
+files into immutable snapshots in a caller-owned store.
 
 The package root also exposes the source collectors `collectSkills`, `collectSharedDirs`,
 `collectSubagents` and `collectServers`, along with their source parsers and value helpers.
@@ -140,6 +139,48 @@ See [bundled instructions and example](../../assets/README.md) for a nonempty ru
 Run `npm run test:layout` for the strict build, declaration consumer, native format fixtures and
 adapter isolation checks. These tests do not launch agents or verify a harness's discovery on startup.
 The shared parser suite covers invalid skill frontmatter. The layout suite checks that a mislabeled skill reports its source and leaves existing output unchanged. The asset suite checks Markdown links in the package archive; that checker is not part of the published API.
+
+### Shared artifact snapshots
+
+Create a layout with `artifactLayout(groups, { root, artifacts, renderer })`. Each call
+selects the entries for its group. Pass `writer.staged` or entries with a checkout-relative
+`rel`, a `buf` (Buffer or string), its SHA-256 `newHash`, and an optional `mode`.
+`identify(group, entries)` checks the selected entries and returns their `digest` and
+`target` without creating directories. An empty selection returns `null`. An unknown group
+or invalid input throws `TypeError`.
+
+The digest is the SHA-256 of `JSON.stringify([renderer, rows])`. Each row contains the
+original group-relative path spelling, content hash, and `mode ?? 0`. The layout sorts
+the entries by `rel.localeCompare` and retains input order for ties. To reproduce a
+`v0.3.0` address, use the same collation and supply the original renderer and staged
+values. Preserve the relative order of any entries whose names compare equal.
+Permutations of names that compare unequal give the same digest. The target is the
+digest directory under `artifacts`.
+
+`verifyPublished(group, entries, target)` checks the supplied address, physical store,
+file names, hashes, POSIX execute bits and extra entries without writing. Publication
+seals copied files with all execute bits set when the staging mode included an execute
+bit. `verified` means the complete snapshot matches. `missing` means its address is
+absent. `incomplete` means only expected files are absent and returns their group-relative
+paths in `missing`. All three statuses carry an identity and an `assertCurrent()`
+guard. The guard checks the same address and filesystem preimages again and throws
+if they have changed. The caller chooses which previously confirmed snapshots to reuse.
+
+A `conflict` carries a stable code. Use `address-mismatch` for another address in the
+store, `outside-store` for an external address or store substitution, `broken-link` for
+a dangling link, and `not-directory` when the expected store or snapshot is another type.
+`modified-artifact` covers changed bytes, execute bits, or replaced entries.
+`foreign-artifact-files` covers additional files or directories. `unreadable` reports
+a failed filesystem read and `unverifiable-identity` reports an uncomputable or unstable
+identity. Pass `nestedLinks` for the supported links in the previous checkout layout.
+The published snapshot verifier requires physical directories and regular, singly linked
+files at the expected address.
+
+`prepare(group, entries)` publishes or reuses the same address and returns its path.
+The workspace alias switches during `apply`, through the layout's `commit`. An incomplete
+snapshot is preserved. The optional `reject(reason, location, files)` receives publication
+and checkout ownership refusals so callers can supply their own messages. Incomplete,
+unreadable, or unverifiable candidates refuse publication with `modified-artifact`.
 
 ### Recover an interrupted CLI apply
 

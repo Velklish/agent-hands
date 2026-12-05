@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Compute shared snapshot addresses and verify published contents through the package root, preserving v0.3.0 addresses.
+
 ## 0.3.0
 
 - Report interrupted GitLab response body reads as network failures.
