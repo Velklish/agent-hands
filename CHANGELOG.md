@@ -8,6 +8,7 @@
 - Fingerprint written local reset values so renderer updates preserve user edits. Reject linked reset outputs before reading their bytes.
 - Calculate MCP fingerprints from the JSON values used for per-key writes.
 - Bind local per-key MCP receipts to their section and map key before allowing updates or cleanup.
+- Preserve renderer `toJSON()` output in per-key layout writes and receipts, and reject changes to the entry names during serialization.
 
 ## 0.3.0
 

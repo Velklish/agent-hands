@@ -826,3 +826,75 @@ test('legacy local MCP receipts decode but require an address for key changes', 
   assert.deepEqual(retained.state.mcpKeyAddresses,{[config]:{key:'servers'}});
   assert.deepEqual(snapshot(dir),before);
 });
+
+test('prototype toJSON values match the MCP preview, written file and ownership receipt', async t => {
+  const root = workspaceFixture(t);
+  const config = localDescriptor.configPath;
+  class Server {
+    constructor(executable) { this.executable = executable; }
+    toJSON(name) {
+      assert.equal(name,'tool');
+      return {command:this.executable};
+    }
+  }
+  class ServerMap {
+    constructor(entries) { Object.assign(this,entries); }
+    toJSON(key) {
+      assert.equal(key,'servers');
+      return Object.fromEntries(Object.entries(this));
+    }
+  }
+  const server = new Server('node');
+  const registry = createLayoutAdapterRegistry([{
+    descriptor:localDescriptor,
+    load:() => ({
+      renderAgent: agent => agent.prompt,
+      renderMcp(servers) {
+        const rendered = new ServerMap(Object.hasOwn(servers,'tool') ? {tool:server} : {});
+        return {file:{path:config,content:JSON.stringify({settings:{servers:rendered}})},
+          document:{path:config,section:'settings',key:'servers',servers:rendered},empty:!Object.keys(rendered).length};
+      },
+    }),
+  }]);
+  const plan = planLayout(input(root,'fixture',{scope:'mcp',servers:[{name:'tool',definition:{command:'node'}}]}),registry);
+  const preview = JSON.parse(plan.files[0].content);
+  const expected = {command:'node'};
+  assert.deepEqual(preview.settings.servers.tool,expected);
+  server.executable = 'changed-after-planning';
+
+  const {state} = await applyLayout(plan);
+  const written = JSON.parse(fs.readFileSync(path.join(root,config),'utf8'));
+  assert.deepEqual(written,preview);
+  const hash = createHash('sha256').update(JSON.stringify(expected)).digest('hex');
+  assert.deepEqual(plan.mcpFingerprints.current,{tool:hash});
+  assert.deepEqual(state.serverKeys[config],{tool:hash});
+  assert.deepEqual(state.mcpKeyAddresses[config],{section:'settings',key:'servers'});
+  const receipt = readLayoutState(JSON.parse(JSON.stringify(state)),registry);
+  assert.deepEqual((await applyLayout(planLayout(input(root,'fixture'),registry),receipt)).removed,[config]);
+});
+
+test('serializing an MCP map cannot add, drop or rename server names', t => {
+  const root = workspaceFixture(t);
+  const config = localDescriptor.configPath;
+  const tool = {command:'node'};
+  for (const replacement of [{renamed:tool},{tool,extra:tool},{},undefined]) {
+    class ServerMap {
+      tool = tool;
+      toJSON() { return replacement; }
+    }
+    const registry = createLayoutAdapterRegistry([{
+      descriptor:localDescriptor,
+      load:() => ({
+        renderAgent: agent => agent.prompt,
+        renderMcp() {
+          const servers = new ServerMap();
+          return {file:{path:config,content:JSON.stringify({servers})},
+            document:{path:config,key:'servers',servers},empty:false};
+        },
+      }),
+    }]);
+    assert.throws(() => planLayout(input(root,'fixture',{scope:'mcp'}),registry),
+      /Expected JSON to preserve all MCP or agent reset names/);
+    assert.deepEqual(snapshot(root),{});
+  }
+});

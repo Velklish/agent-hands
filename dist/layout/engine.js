@@ -233,13 +233,15 @@ function assertNoOutputCollision(rel, entries) {
     }
 }
 function snapshotMcpDocument({ path, schema, section, key, servers }) {
-    const snapshot = structuredClone(servers);
-    if (!object(snapshot))
+    if (!object(servers))
         throw new TypeError('Expected a map of MCP or agent reset values');
-    // Use the JSON values on disk for both the merge and ownership fingerprints.
-    const materialized = JSON.parse(JSON.stringify(snapshot));
-    if (!object(materialized) || Object.keys(materialized).length !== Object.keys(snapshot).length) {
-        throw new TypeError('Expected a JSON value for each MCP or agent reset entry');
+    const names = Object.keys(servers);
+    // Serialize under the document key so toJSON receives the same key as in the preview.
+    const serialized = JSON.parse(JSON.stringify({ [key]: servers }));
+    const materialized = Object.hasOwn(serialized, key) ? serialized[key] : undefined;
+    if (!object(materialized) || Object.keys(materialized).length !== names.length ||
+        names.some(name => !Object.hasOwn(materialized, name))) {
+        throw new TypeError('Expected JSON to preserve all MCP or agent reset names');
     }
     return { path, schema, section, key, servers: materialized };
 }
