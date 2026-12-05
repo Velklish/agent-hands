@@ -5,6 +5,7 @@ import { descriptor as claude, projectSettingsPath } from './adapters/claude/des
 import { descriptor as codex } from './adapters/codex/descriptor.js';
 import { descriptor as cursor } from './adapters/cursor/descriptor.js';
 import { descriptor as opencode } from './adapters/opencode/descriptor.js';
+export { legacyAgentResetEntry } from './adapters/opencode/descriptor.js';
 const load = createRequire(import.meta.url);
 const builtins = [
     { descriptor: claude,

@@ -1,3 +1,6 @@
+export declare const legacyAgentResetEntry: Readonly<{
+    disabled: true;
+}>;
 export declare const descriptor: {
     target: "opencode";
     skillsDir: string;

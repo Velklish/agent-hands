@@ -3,6 +3,8 @@ import test from 'node:test';
 import fs from 'node:fs';
 import path from 'node:path';
 import {execFileSync, spawnSync} from 'node:child_process';
+import {createHash} from 'node:crypto';
+import {syncBuiltinESMExports} from 'node:module';
 import {parse} from 'acorn';
 import {scratch,put,input} from './fixtures.mjs';
 import {applyLayout,createLayoutAdapterRegistry,planLayout,readLayoutState} from 'agent-hands';
@@ -469,12 +471,11 @@ test('local reset documents stay independent and cannot claim another adapter ou
   assert.deepEqual(JSON.parse(fs.readFileSync(neighbor,'utf8')),{agents:{one:{disabled:true}}});
 });
 
-function resetRegistration(address, overrides = {}) {
+function resetRegistration(address, overrides = {}, entry = {disabled:true}) {
   const ordinary = localRegistration(overrides);
   return {...ordinary, descriptor:{...ordinary.descriptor,agentResets:true,agentResetAddress:address}, load:() => ({
     ...ordinary.load(),
     agentResets(names) {
-      const entry = {disabled:true};
       return {...address,entry,servers:Object.fromEntries(names.map(name => [name,entry]))};
     },
   })};
@@ -502,6 +503,7 @@ test('targetless historical reset ownership applies only at the OpenCode address
   assert.equal(fs.readFileSync(receipt,'utf8'),JSON.stringify(legacy));
   assert.deepEqual(retired.state.agentResets,[]);
   assert.equal(Object.hasOwn(retired.state,'agentResetAddress'),false);
+  assert.equal(Object.hasOwn(retired.state,'agentResetHashes'),false);
 });
 
 test('a recreated registry verifies reset path section and key before allowing cleanup', async t => {
@@ -525,7 +527,8 @@ test('a recreated registry verifies reset path section and key before allowing c
   }
   const recreated = registryFor(address);
   const prune = planLayout(input(root,'fixture'),recreated);
-  const {agentResetAddress: _, ...unproven} = saved();
+  const {agentResetAddress: _, agentResetHashes, ...unproven} = saved();
+  assert.throws(() => readLayoutState({...unproven,agentResetHashes},recreated), /Invalid agent reset ownership hashes/);
   await assert.rejects(applyLayout(prune,unproven,{stage:() => assert.fail('Unexpected staging')}), /Unproven agent reset address/);
   assert.deepEqual(snapshot(dir),before);
   const result = await applyLayout(prune,readLayoutState(saved(),recreated));
@@ -591,14 +594,99 @@ test('reset writes refuse hard links and symbolic links to neighboring files', a
   const plan = planLayout(input(root,'fixture',{scope:'mcp',mcp:{resetInheritedAgents:true},
     subagents:[{name:'probe',description:'Agent',prompt:'Fixture'}]}),registry);
   fs.linkSync(neighbor,destination);
-  let before = snapshot(root);
-  await assert.rejects(applyLayout(plan,undefined,{stage:() => assert.fail('Unexpected staging')}), /Refusing hard-linked output/);
-  assert.deepEqual(snapshot(root),before);
+  const assertUnread = async reason => {
+    const before = snapshot(root);
+    const reads = [];
+    const readFile = fs.readFileSync;
+    const mock = t.mock.method(fs,'readFileSync',(file, ...args) => {
+      if (file === destination || file === neighbor) reads.push(file);
+      return readFile(file,...args);
+    });
+    syncBuiltinESMExports();
+    try {
+      await assert.rejects(applyLayout(plan,undefined,{stage:() => assert.fail('Unexpected staging')}),reason);
+      assert.deepEqual(reads,[],'the linked output was read before refusal');
+    } finally {
+      mock.mock.restore();
+      syncBuiltinESMExports();
+    }
+    assert.deepEqual(snapshot(root),before);
+  };
+  await assertUnread(/Refusing hard-linked output/);
   if (process.platform !== 'win32') {
     fs.unlinkSync(destination);
     fs.symlinkSync(neighbor,destination);
-    before = snapshot(root);
-    await assert.rejects(applyLayout(plan,undefined,{stage:() => assert.fail('Unexpected staging')}), /Refusing linked output/);
-    assert.deepEqual(snapshot(root),before);
+    await assertUnread(/Refusing linked output/);
   }
+});
+
+test('updated reset renderer cannot authorize removal or replacement of a user edit', async t => {
+  const dir = workspaceFixture(t), root = path.join(dir,'workspace');
+  fs.mkdirSync(root);
+  const address = {path:'reset-a.json', section:'settings', key:'agents'};
+  const initial = {disabled:true};
+  const edited = {disabled:false};
+  const registryFor = entry => createLayoutAdapterRegistry([resetRegistration(address,{},entry)]);
+  const selection = input(root,'fixture',{scope:'mcp',mcp:{resetInheritedAgents:true},
+    subagents:[{name:'probe',description:'Agent',prompt:'Fixture'}]});
+  const first = await applyLayout(planLayout(selection,registryFor(initial)));
+  const receipt = put(dir,'state.json',JSON.stringify(first.state));
+  const file = put(root,address.path,JSON.stringify({settings:{agents:{probe:edited}},note:'user edit'}));
+  put(root,'reset-b.json','{"keep":"neighbor"}');
+  const before = snapshot(dir);
+  const upgraded = registryFor(edited);
+  const previous = readLayoutState(JSON.parse(fs.readFileSync(receipt,'utf8')),upgraded);
+  for (const request of [input(root,'fixture'),selection]) {
+    const plan = planLayout(request,upgraded);
+    const editedReset = error => error.diagnostic?.code === 'edited-agent-reset' && error.diagnostic.server === 'probe';
+    await assert.rejects(applyLayout(plan,previous,{stage:() => assert.fail('Unexpected staging of an edited reset')}),editedReset);
+    await assert.rejects(applyLayout(plan,previous,{publishOwnership:() => assert.fail('Unexpected publication')}),editedReset);
+    assert.deepEqual(snapshot(dir),before);
+  }
+  assert.deepEqual(JSON.parse(fs.readFileSync(file,'utf8')).settings.agents.probe,edited);
+});
+
+test('local reset fingerprints describe the serialized values and follow legitimate updates', async t => {
+  const root = workspaceFixture(t);
+  const address = {path:'reset.json',key:'agents'};
+  const registryFor = values => {
+    const registration = resetRegistration(address);
+    return createLayoutAdapterRegistry([{...registration,load:() => ({...registration.load(),
+      agentResets: names => ({...address,entry:{disabled:true},servers:Object.fromEntries(names.map(name=>[name,values[name]]))}),
+    })}]);
+  };
+  const names = ['alpha','beta'];
+  const selection = input(root,'fixture',{scope:'mcp',mcp:{resetInheritedAgents:true},
+    subagents:names.map(name=>({name,description:'Agent',prompt:'Fixture'}))});
+  const file = path.join(root,address.path);
+  const digest = value => createHash('sha256').update(JSON.stringify(value)).digest('hex');
+  const before = {alpha:{date:new Date('2026-01-01T00:00:00.000Z')},beta:{disabled:false}};
+  const first = await applyLayout(planLayout(selection,registryFor(before)));
+  const actual = JSON.parse(fs.readFileSync(file,'utf8')).agents;
+  assert.deepEqual(actual,{alpha:{date:'2026-01-01T00:00:00.000Z'},beta:{disabled:false}});
+  await applyLayout(planLayout(input(root,'fixture'),registryFor({})),first.state,{stage:changes => {
+    assert.deepEqual(changes.state.agentResets,[]);
+  }});
+  const upgrade = registryFor({alpha:{version:2},beta:{disabled:true}});
+  const plan = planLayout(selection,upgrade);
+  const previous = readLayoutState(JSON.parse(JSON.stringify(first.state)),upgrade);
+  assert.deepEqual(previous.agentResetHashes,Object.fromEntries(names.map(name=>[name,digest(actual[name])])));
+  await applyLayout(planLayout(input(root,'fixture',{scope:'resources'}),upgrade),previous,{stage:changes => {
+    assert.deepEqual(changes.state.agentResetHashes,previous.agentResetHashes);
+    assert.deepEqual(changes.writes,[]);
+  }});
+  for (const agentResetHashes of [{alpha:previous.agentResetHashes.alpha},
+      {...previous.agentResetHashes,foreign:'a'.repeat(64)}, {...previous.agentResetHashes,alpha:'wrong'}]) {
+    assert.throws(() => readLayoutState({...previous,agentResetHashes},upgrade), /Invalid (agent reset ownership hashes|ownership hash)/);
+  }
+  const {agentResetHashes: _, ...unproven} = previous;
+  await assert.rejects(applyLayout(plan,readLayoutState(unproven,upgrade),{stage:() => assert.fail('Unexpected staging')}),
+    /Unproven agent reset values/);
+  assert.deepEqual(JSON.parse(fs.readFileSync(file,'utf8')).agents,actual);
+  const second = await applyLayout(plan,previous);
+  assert.deepEqual(second.state.agentResetHashes,{alpha:digest({version:2}),beta:digest({disabled:true})});
+  const prune = planLayout(input(root,'fixture'),registryFor({}));
+  const retired = await applyLayout(prune,second.state);
+  assert.deepEqual(retired.state.agentResetHashes,{});
+  assert.deepEqual(JSON.parse(fs.readFileSync(file,'utf8')),{});
 });

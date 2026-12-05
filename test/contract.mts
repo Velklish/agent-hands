@@ -119,7 +119,8 @@ const resetRegistration: LayoutAdapterRegistration<'fixture'> = {
   })}),
 };
 const resetRegistry = createLayoutAdapterRegistry([resetRegistration]);
-const resetState: LayoutState<ExtendedTarget> = {target:'fixture',files:{},agentResets:['probe'],agentResetAddress:resetAddress};
+const resetState: LayoutState<ExtendedTarget> = {target:'fixture',files:{},agentResets:['probe'],agentResetAddress:resetAddress,
+  agentResetHashes:{probe:'66908b57b5b353bacc1d5eb1716bcc4c9c5bfb141c622180bbfc51d2fec68f35'}};
 void applyLayout(planLayout(extendedInput,resetRegistry),readLayoutState(resetState,resetRegistry));
 
 // @ts-expect-error Local reset support requires a declared address.

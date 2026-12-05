@@ -84,6 +84,7 @@ export interface LayoutState<T extends string = LayoutTarget> {
     createdMcp?: string[];
     agentResets?: string[];
     agentResetAddress?: LayoutAgentResetAddress;
+    agentResetHashes?: Record<string, string>;
 }
 export interface LayoutResult<T extends string = LayoutTarget> {
     state: LayoutState<T>;

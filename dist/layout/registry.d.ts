@@ -1,5 +1,6 @@
 import type { HookFormat } from '../hooks/format.js';
 import type { LayoutAdapterDescriptor, LayoutAdapterRegistration, LayoutAdapterRegistry, LayoutAdapterRenderer, LayoutAgentResetAddress, LayoutTarget } from './adapter.js';
+export { legacyAgentResetEntry } from './adapters/opencode/descriptor.js';
 export declare const legacyAgentResetTarget: "opencode";
 export declare const rulesDir: (target: string) => string;
 export declare function pathsOverlap(left: string, right: string): boolean;

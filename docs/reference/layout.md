@@ -115,11 +115,14 @@ document root if the section is omitted. Reset writes require a regular file whe
 destination exists, with no symbolic links along the path or hard links to the file.
 
 The renderer must return the declared address. A plan for a reset-capable target captures the
-rendered document during planning, including the empty selection used for cleanup. Apply uses
-that snapshot and verifies existing entries against the rendered reset value before changing
-owned names. Sibling sections and unowned entries are preserved.
+rendered document during planning, including the empty selection used for cleanup. The planned
+server map is converted to the JSON values that will be written. Before changing an owned name,
+apply verifies any existing value against the fingerprint in the previous receipt. A recipe
+update can replace an unchanged owned value. An edited value causes a refusal even if it matches
+the new recipe. Sibling sections and unowned entries are preserved.
 
-A local receipt includes the address beside the list of owned names.
+A local receipt includes the address and `agentResetHashes`, a map from each owned name to the
+SHA-256 of its written value serialized as JSON with sorted object keys.
 
 ```json
 {
@@ -132,15 +135,18 @@ A local receipt includes the address beside the list of owned names.
     "path": ".example/reset.json",
     "section": "settings",
     "key": "agents"
+  },
+  "agentResetHashes": {
+    "probe": "66908b57b5b353bacc1d5eb1716bcc4c9c5bfb141c622180bbfc51d2fec68f35"
   }
 }
 ```
 
 The reader checks the saved address against the selected descriptor, including after registry
-recreation. A legacy receipt with nonempty reset names and no address authorizes cleanup only
-for OpenCode, whose historical address is `.opencode/opencode.json` with the top-level `agents`
-key. That receipt can omit `target`. The built-in OpenCode adapter continues to emit its original
-receipt shape.
+recreation. A local receipt with owned names and missing proof of the address or values can be
+decoded, and applying it fails before staging. OpenCode continues to use its original receipt
+shape. A historical receipt can omit `target` and authorize removal only at the top-level
+`agents` key of `.opencode/opencode.json`, with the historical value `{"disabled":true}`.
 
 ```json
 {
