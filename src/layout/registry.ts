@@ -36,6 +36,10 @@ const safeSegment = /^[A-Za-z0-9_][A-Za-z0-9_.-]*$/;
 const reservedOutputs = [projectSettingsPath, ...hookStateDirectories];
 export const legacyAgentResetTarget = opencode.target;
 
+export function isBuiltInLayoutTarget(target: string) {
+  return builtins.some(({descriptor}) => descriptor.target === target);
+}
+
 export const rulesDir = (target: string) => `.agents/rules/${target}`;
 
 export function pathsOverlap(left: string, right: string) {
@@ -58,13 +62,13 @@ function isLayoutPath(value: unknown): value is string {
     && value.split('/').every(part => part && !part.endsWith('.') && !part.endsWith(' '));
 }
 
-function isResetProperty(value: unknown): value is string {
+export function isDocumentProperty(value: unknown): value is string {
   return typeof value === 'string' && !!value.trim() && !Object.hasOwn(Object.prototype,value);
 }
 
 export function readAgentResetAddress(value: unknown): LayoutAgentResetAddress {
   const {path, section, key} = fields(value,'agent reset address',['path','section','key']);
-  if (!isLayoutPath(path) || !isResetProperty(key) || (section !== undefined && !isResetProperty(section))) {
+  if (!isLayoutPath(path) || !isDocumentProperty(key) || (section !== undefined && !isDocumentProperty(section))) {
     throw new TypeError('Invalid agent reset address');
   }
   return {path, ...(section !== undefined && {section}), key};

@@ -165,6 +165,7 @@ for (const target of targets) test(`${target}: package root applies with all sib
   assert.equal(state.target,target);
   assert.deepEqual(Object.keys(state.files).sort(), (perKey ? resources : expectedOwnFiles).slice().sort());
   assert.deepEqual(Object.keys(state.serverKeys), perKey ? [mcp] : []);
+  assert.equal(Object.hasOwn(state,'mcpKeyAddresses'),false);
   if (perKey) assert.deepEqual(Object.keys(state.serverKeys[mcp]), ['tool']);
   assert.deepEqual(state.createdMcp, perKey ? [mcp] : []);
 
@@ -727,4 +728,101 @@ test('MCP preview and ownership hashes describe the same serialized server value
   const result = await applyLayout(retired,receipt);
   assert.deepEqual(result.removed,[localDescriptor.configPath]);
   assert.equal(fs.existsSync(file),false);
+});
+
+function localMcpRegistry(section, key) {
+  return createLayoutAdapterRegistry([{
+    descriptor:localDescriptor,
+    load:() => ({
+      renderAgent: agent => agent.prompt,
+      renderMcp(servers) {
+        const path = localDescriptor.configPath;
+        const map = {[key]:servers};
+        return {file:{path,content:JSON.stringify(section === undefined ? map : {[section]:map})},
+          document:{path,section,key,servers},empty:!Object.keys(servers).length};
+      },
+    }),
+  }]);
+}
+
+test('recreated local MCP registries refuse a different section or key and preserve both documents and the receipt', async t => {
+  const dir = workspaceFixture(t), root = path.join(dir,'workspace');
+  const config = localDescriptor.configPath;
+  const tool = {command:'node'};
+  const initial = {
+    primary:{servers:{foreign:{command:'foreign'}},other:{tool}},
+    backup:{servers:{tool}},
+  };
+  const file = put(root,config,JSON.stringify(initial));
+  const neighbor = put(root,'neighbor.json','{"keep":"neighbor"}');
+  const add = input(root,'fixture',{scope:'mcp',servers:[{name:'tool',definition:tool}]});
+  const update = input(root,'fixture',{scope:'mcp',servers:[{name:'tool',definition:{command:'updated'}}]});
+  const remove = input(root,'fixture',{scope:'mcp'});
+  const {state} = await applyLayout(planLayout(add,localMcpRegistry('primary','servers')));
+  const receipt = put(dir,'state.json',JSON.stringify(state));
+  const loadReceipt = registry => readLayoutState(JSON.parse(fs.readFileSync(receipt,'utf8')),registry);
+  const before = snapshot(dir);
+  const neverStage = () => assert.fail('Unexpected staging for a different MCP key address');
+  const neverPublish = () => assert.fail('Unexpected ownership publication');
+
+  for (const [section,key] of [['backup','servers'],['primary','other']]) {
+    const changed = localMcpRegistry(section,key);
+    const previous = loadReceipt(changed);
+    for (const selection of [update,remove]) {
+      const plan = planLayout(selection,changed);
+      await assert.rejects(applyLayout(plan,previous,{stage:neverStage}), /MCP key address does not match/);
+      await assert.rejects(applyLayout(plan,previous,{publishOwnership:neverPublish}), /MCP key address does not match/);
+      assert.deepEqual(snapshot(dir),before);
+    }
+  }
+
+  const recreated = localMcpRegistry('primary','servers');
+  const previous = loadReceipt(recreated);
+  assert.deepEqual(previous.mcpKeyAddresses,{[config]:{section:'primary',key:'servers'}});
+  const {state:updated} = await applyLayout(planLayout(update,recreated),previous);
+  assert.deepEqual(updated.mcpKeyAddresses,previous.mcpKeyAddresses);
+  assert.deepEqual(JSON.parse(fs.readFileSync(file,'utf8')),{...initial,primary:{...initial.primary,
+    servers:{...initial.primary.servers,tool:{command:'updated'}}}});
+  const retired = await applyLayout(planLayout(remove,localMcpRegistry('primary','servers')),updated);
+  assert.deepEqual(retired.state.serverKeys,{});
+  assert.equal(Object.hasOwn(retired.state,'mcpKeyAddresses'),false);
+  assert.deepEqual(JSON.parse(fs.readFileSync(file,'utf8')),initial);
+  assert.equal(fs.readFileSync(neighbor,'utf8'),'{"keep":"neighbor"}');
+  assert.equal(fs.readFileSync(receipt,'utf8'),JSON.stringify(state));
+});
+
+test('legacy local MCP receipts decode but require an address for key changes', async t => {
+  const dir = workspaceFixture(t), root = path.join(dir,'workspace');
+  const config = localDescriptor.configPath;
+  const add = input(root,'fixture',{scope:'mcp',servers:[{name:'tool',definition:{command:'node'}}]});
+  const remove = input(root,'fixture',{scope:'mcp'});
+  fs.mkdirSync(root);
+  const {state} = await applyLayout(planLayout(add,localMcpRegistry(undefined,'servers')));
+  const {mcpKeyAddresses: _, ...legacy} = state;
+  put(root,'neighbor.json','{"keep":"neighbor"}');
+  put(dir,'legacy.json',JSON.stringify(legacy));
+  const before = snapshot(dir);
+  const registry = localMcpRegistry(undefined,'servers');
+  const {target: _target, ...targetless} = legacy;
+  for (const saved of [legacy,targetless]) {
+    const decoded = readLayoutState(saved,registry);
+    assert.deepEqual(decoded,saved);
+    await assert.rejects(applyLayout(planLayout(remove,registry),decoded,{
+      stage:() => assert.fail('Unexpected staging for unproven MCP ownership'),
+    }), /Unproven MCP key address/);
+    const resources = planLayout(input(root,'fixture',{scope:'resources'}),registry);
+    const retained = await applyLayout(resources,decoded);
+    assert.deepEqual(retained.state.serverKeys,legacy.serverKeys);
+    assert.equal(Object.hasOwn(retained.state,'mcpKeyAddresses'),false);
+    assert.deepEqual(snapshot(dir),before);
+  }
+  for (const mcpKeyAddresses of [{},{'elsewhere.json':{key:'servers'}},{[config]:{key:''}},{[config]:{key:'servers',section:false}}]) {
+    assert.throws(() => readLayoutState({...legacy,mcpKeyAddresses},registry), /MCP key address/);
+  }
+  assert.throws(() => readLayoutState({...targetless,mcpKeyAddresses:state.mcpKeyAddresses},registry), /MCP key address/);
+  assert.throws(() => readLayoutState({target:'claude',files:{},serverKeys:{'.mcp.json':{tool:'a'.repeat(64)}},
+    mcpKeyAddresses:{'.mcp.json':{key:'mcpServers'}}},registry), /MCP key address/);
+  const retained = await applyLayout(planLayout(input(root,'fixture',{scope:'resources'}),registry),state);
+  assert.deepEqual(retained.state.mcpKeyAddresses,{[config]:{key:'servers'}});
+  assert.deepEqual(snapshot(dir),before);
 });

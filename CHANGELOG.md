@@ -7,6 +7,7 @@
 - Bind local agent reset ownership to the declared path, section and key across registry recreation. Continue reading and emitting historical OpenCode reset receipts.
 - Fingerprint written local reset values so renderer updates preserve user edits. Reject linked reset outputs before reading their bytes.
 - Calculate MCP fingerprints from the JSON values used for per-key writes.
+- Bind local per-key MCP receipts to their section and map key before allowing updates or cleanup.
 
 ## 0.3.0
 

@@ -77,11 +77,16 @@ export interface LayoutPlan<T extends string = LayoutTarget> {
         tool: string;
     }[];
 }
+export interface LayoutMcpKeyAddress {
+    readonly section?: string;
+    readonly key: string;
+}
 export interface LayoutState<T extends string = LayoutTarget> {
     target?: T;
     files: Record<string, string>;
     serverKeys?: Record<string, Record<string, string>>;
     createdMcp?: string[];
+    mcpKeyAddresses?: Record<string, LayoutMcpKeyAddress>;
     agentResets?: string[];
     agentResetAddress?: LayoutAgentResetAddress;
     agentResetHashes?: Record<string, string>;

@@ -8,7 +8,7 @@ import { stageContent } from './content.js';
 import { readRule, selectRuleEntries } from './rule-files.js';
 import { mergeMcpServers, object, resolveEnvironment, sameServerConfig, serverHash, valueEnvironmentNames, writeToolRecord } from './mcp.js';
 import { mcpReporter } from './adapter.js';
-import { layoutAdapterRegistry, legacyAgentResetEntry, legacyAgentResetTarget, loadRenderer, pathsOverlap, readAgentResetAddress, rulesDir, sameAgentResetAddress } from './registry.js';
+import { isBuiltInLayoutTarget, isDocumentProperty, layoutAdapterRegistry, legacyAgentResetEntry, legacyAgentResetTarget, loadRenderer, pathsOverlap, readAgentResetAddress, rulesDir, sameAgentResetAddress } from './registry.js';
 import { LayoutMcpError, readMcpPolicy } from './mcp-policy.js';
 export class LayoutConflictError extends Error {
     output;
@@ -218,7 +218,10 @@ export function prepare(value, registry) {
         Object.values(resets.servers).some(value => !sameServerConfig(value, legacyAgentResetEntry))) {
         throw new TypeError('OpenCode reset rendering must match its historical reset value');
     }
-    applications.set(result, { registry, adapter, root, entries: files, mcp: policy.mode === 'replace' ? undefined : mcp?.document, resets, policy, scope, rulesMode, diagnostics,
+    const document = policy.mode === 'replace' ? undefined : mcp?.document;
+    const mcpKeyAddress = document && !isBuiltInLayoutTarget(adapter.target)
+        ? readMcpKeyAddress({ section: document.section, key: document.key }) : undefined;
+    applications.set(result, { registry, adapter, root, entries: files, mcp: document, mcpKeyAddress, resets, policy, scope, rulesMode, diagnostics,
         checkSources: () => { for (const check of sources)
             check(); } });
     return result;
@@ -340,8 +343,15 @@ function readHashes(value) {
         return [name, hash];
     }));
 }
+function readMcpKeyAddress(value) {
+    const { section, key } = fields(value, 'MCP key address', ['section', 'key']);
+    if (!isDocumentProperty(key) || (section !== undefined && !isDocumentProperty(section))) {
+        throw new TypeError('Invalid MCP key address');
+    }
+    return { ...(section !== undefined && { section }), key };
+}
 export function readLayoutState(value, registry = layoutAdapterRegistry) {
-    const { target, files, serverKeys, createdMcp, agentResets, agentResetAddress, agentResetHashes } = fields(value, 'ownership state', ['target', 'files', 'serverKeys', 'createdMcp', 'agentResets', 'agentResetAddress', 'agentResetHashes']);
+    const { target, files, serverKeys, createdMcp, mcpKeyAddresses, agentResets, agentResetAddress, agentResetHashes } = fields(value, 'ownership state', ['target', 'files', 'serverKeys', 'createdMcp', 'mcpKeyAddresses', 'agentResets', 'agentResetAddress', 'agentResetHashes']);
     const adapter = typeof target === 'string' ? registry.get(target) : undefined;
     if (target !== undefined && !adapter)
         throw new TypeError('Invalid ownership target');
@@ -358,6 +368,12 @@ export function readLayoutState(value, registry = layoutAdapterRegistry) {
         if (!Object.hasOwn(ownedKeys, rel))
             throw new TypeError(`Untracked created MCP path: ${rel}`);
     }
+    const ownedPaths = Object.keys(ownedKeys);
+    const addresses = mcpKeyAddresses === undefined ? undefined : fields(mcpKeyAddresses, 'MCP key addresses', ownedPaths);
+    if (addresses && (!adapter?.mcpMerge || isBuiltInLayoutTarget(adapter.target) || Object.keys(addresses).length !== ownedPaths.length)) {
+        throw new TypeError('MCP key addresses require a local target and exactly its owned paths');
+    }
+    const ownedAddresses = addresses && Object.fromEntries(Object.entries(addresses).map(([rel, address]) => [rel, readMcpKeyAddress(address)]));
     const resets = agentResets === undefined ? undefined : stringList(agentResets, 'Expected an array of agent reset names');
     if (resets) {
         if (adapter && !adapter.agentResets)
@@ -376,6 +392,7 @@ export function readLayoutState(value, registry = layoutAdapterRegistry) {
         throw new TypeError('Invalid agent reset ownership hashes');
     }
     return { ...(adapter && { target: adapter.target }), files: ownedFiles, serverKeys: ownedKeys, createdMcp: created,
+        ...(ownedAddresses && { mcpKeyAddresses: ownedAddresses }),
         ...(resets && { agentResets: resets }), ...(resetAddress && { agentResetAddress: resetAddress }),
         ...(resetHashes && { agentResetHashes: resetHashes }) };
 }
@@ -395,7 +412,7 @@ export async function applyLayout(plan, previous = { files: {} }, options) {
         throw new TypeError('Expected an ownership publisher');
     if (requestedStage && publishOwnership)
         throw new TypeError('Choose layout staging or ownership publication');
-    const { registry, root, entries, mcp, adapter, scope, rulesMode, policy, resets } = application;
+    const { registry, root, entries, mcp, mcpKeyAddress, adapter, scope, rulesMode, policy, resets } = application;
     if (!lstatSync(root, { throwIfNoEntry: false })?.isDirectory())
         throw new Error(`Expected a regular workspace root: ${root}`);
     application.checkSources();
@@ -411,9 +428,19 @@ export async function applyLayout(plan, previous = { files: {} }, options) {
         if (!state.agentResetHashes)
             throw new TypeError('Unproven agent reset values in ownership state');
     }
+    const checkMcpAddress = scope !== 'resources' && !isBuiltInLayoutTarget(adapter.target);
     for (const rel of Object.keys(state.serverKeys ?? {})) {
         if (!ownsMcpKeys(adapter, rel))
             throw new TypeError(`Invalid MCP state path: ${rel}`);
+        if (!checkMcpAddress)
+            continue;
+        if (!mcpKeyAddress)
+            throw new TypeError(`Invalid MCP state path: ${rel}`);
+        const saved = state.mcpKeyAddresses?.[rel];
+        if (!saved)
+            throw new TypeError(`Unproven MCP key address in ownership state: ${rel}`);
+        if (saved.section !== mcpKeyAddress.section || saved.key !== mcpKeyAddress.key)
+            throw new TypeError(`MCP key address does not match the layout plan: ${rel}`);
     }
     const ownDirectories = [adapter.skillsDir, adapter.agentsDir, rulesDir(adapter.target)];
     for (const rel of Object.keys(state.files)) {
@@ -519,8 +546,11 @@ export async function applyLayout(plan, previous = { files: {} }, options) {
         }
     }
     const resetAddress = legacyResets ? undefined : adapter.agentResetAddress;
+    const nextMcpAddresses = scope === 'resources' ? state.mcpKeyAddresses
+        : mcp && mcpKeyAddress && Object.hasOwn(serverKeys, mcp.path) ? { [mcp.path]: { ...mcpKeyAddress } } : undefined;
     const nextState = (files) => ({ target: adapter.target, files: { ...retainedFiles, ...files },
-        serverKeys, createdMcp: [...created], ...(nextResets && { agentResets: nextResets,
+        serverKeys, createdMcp: [...created], ...(nextMcpAddresses && { mcpKeyAddresses: structuredClone(nextMcpAddresses) }),
+        ...(nextResets && { agentResets: nextResets,
             ...(resetAddress && { agentResetAddress: { ...resetAddress }, agentResetHashes: { ...nextResetHashes } }) }) });
     if (requestedStage) {
         writer.preflight();

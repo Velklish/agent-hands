@@ -165,6 +165,35 @@ Compute legacy fingerprints from the previous source definitions, never by modif
 current on-disk entry. Report mode allows a key that already exactly matches the newly planned
 value to reconcile idempotently.
 
+### Local MCP key addresses
+
+The local per-key receipt binds the owned keys to the document path, optional section and map
+key used to write them. `LayoutState.mcpKeyAddresses` maps each path in `serverKeys` to a
+`LayoutMcpKeyAddress` with `section?: string` and `key: string`. Omit `section` for a map at the
+document root.
+
+```json
+{
+  "target": "example",
+  "files": {},
+  "serverKeys": {
+    ".example/mcp.json": {
+      "tool": "2d886e80f6d0255b2f68a839f93135df807a950e5f9cd7a764bed6c10008881d"
+    }
+  },
+  "createdMcp": [],
+  "mcpKeyAddresses": {
+    ".example/mcp.json": {"section": "settings", "key": "servers"}
+  }
+}
+```
+
+Apply checks the complete address against the plan before modifying owned keys, including
+after a registry is recreated. An older local receipt can be read without addresses. A request
+to manage its per-key entries requires address proof. Resource-only apply preserves the MCP
+ownership it receives. The built-in targets and the shared MCP output keep their existing
+receipt formats.
+
 ### Stage inside a caller transaction
 
 `applyLayout(plan, previous, { stage })` performs preflight but does not write. The callback

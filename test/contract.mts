@@ -1,7 +1,7 @@
 import { applyLayout, parseLayout, planLayout, readLayoutState, type LayoutChangeSet, type LayoutInput, type LayoutPlan, type LayoutResult } from 'agent-hands';
 import { planWorkspaceHooks, applyWorkspaceHooks, recoverWorkspaceHooks, type WorkspaceHookDiagnostic, type WorkspaceHookInput, type WorkspaceHookResult } from 'agent-hands';
 import { freshenRepo, type FreshWarning } from 'agent-hands';
-import { createLayoutAdapterRegistry, layoutAdapterRegistry, type LayoutAgentResetAddress, type LayoutAdapterDescriptor, type LayoutAdapterRegistration,
+import { createLayoutAdapterRegistry, layoutAdapterRegistry, type LayoutAgentResetAddress, type LayoutMcpKeyAddress, type LayoutAdapterDescriptor, type LayoutAdapterRegistration,
   type LayoutAdapterRegistry, type LayoutAdapterRenderer, type LayoutApplyOptions, type LayoutDiagnostic,
   type LayoutState, type LayoutTarget, type McpContext, type McpDocument, type McpRendering } from 'agent-hands';
 
@@ -99,6 +99,11 @@ const extendedOptions: LayoutApplyOptions<ExtendedTarget> = {
 const extendedResult: Promise<LayoutResult<ExtendedTarget>> = applyLayout(extendedPlan, extendedState, extendedOptions);
 void extendedResult;
 void applyLayout(parseLayout(raw, registry), extendedState);
+const mcpAddress: LayoutMcpKeyAddress = {section:'settings',key:'servers'};
+const mcpReceipt: LayoutState<ExtendedTarget> = {target:'fixture',files:{},
+  serverKeys:{[descriptor.configPath]:{tool:'a'.repeat(64)}},
+  mcpKeyAddresses:{[descriptor.configPath]:mcpAddress}};
+void applyLayout(extendedPlan,readLayoutState(mcpReceipt,registry));
 // @ts-expect-error The selected registry determines available targets.
 planLayout({...input, target:'unregistered'}, registry);
 // @ts-expect-error Default operations cannot use a local target.

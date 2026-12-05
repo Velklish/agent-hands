@@ -25,6 +25,9 @@ const flags = ['mcpMerge', 'preservesServerSettings', 'reportsInvalidTimeout', '
 const safeSegment = /^[A-Za-z0-9_][A-Za-z0-9_.-]*$/;
 const reservedOutputs = [projectSettingsPath, ...hookStateDirectories];
 export const legacyAgentResetTarget = opencode.target;
+export function isBuiltInLayoutTarget(target) {
+    return builtins.some(({ descriptor }) => descriptor.target === target);
+}
 export const rulesDir = (target) => `.agents/rules/${target}`;
 export function pathsOverlap(left, right) {
     const leftPath = left.normalize('NFC').toLowerCase(), rightPath = right.normalize('NFC').toLowerCase();
@@ -43,12 +46,12 @@ function isLayoutPath(value) {
     return typeof value === 'string' && !/[:\\\x00-\x1f]/.test(value)
         && value.split('/').every(part => part && !part.endsWith('.') && !part.endsWith(' '));
 }
-function isResetProperty(value) {
+export function isDocumentProperty(value) {
     return typeof value === 'string' && !!value.trim() && !Object.hasOwn(Object.prototype, value);
 }
 export function readAgentResetAddress(value) {
     const { path, section, key } = fields(value, 'agent reset address', ['path', 'section', 'key']);
-    if (!isLayoutPath(path) || !isResetProperty(key) || (section !== undefined && !isResetProperty(section))) {
+    if (!isLayoutPath(path) || !isDocumentProperty(key) || (section !== undefined && !isDocumentProperty(section))) {
         throw new TypeError('Invalid agent reset address');
     }
     return { path, ...(section !== undefined && { section }), key };
