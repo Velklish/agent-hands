@@ -236,6 +236,9 @@ function prepareCompatibleServer(raw, adapter, report) {
             continue;
         else if (serverFields.includes(key))
             known[key] = value;
+        else if (adapter.target === 'opencode' && key === 'oauth') {
+            report({ code: 'unsupported-fields', server: name, keys: ['oauth'], reason: 'no project field' }, `${name}: oauth is not a project field`, true);
+        }
         else
             dropped.push(key);
     }

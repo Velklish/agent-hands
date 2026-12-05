@@ -1,4 +1,6 @@
 import { envPattern } from '../../mcp.js';
+// `oauth` is intentionally absent. OpenCode 2.0.20 treats a missing value as OAuth enabled
+// on a remote server, so the project entry refuses the field instead of omitting it.
 const MAPPED_KEYS = new Set(['url', 'headers', 'command', 'args', 'env', 'tool_timeout_sec']);
 const IGNORED_KEYS = new Set(['type']);
 function isObject(v) {

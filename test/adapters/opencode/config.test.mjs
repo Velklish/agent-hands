@@ -87,5 +87,31 @@ check('already expanded mode', JSON.parse(expanded.text).mcp.servers.h.headers.A
     && JSON.stringify(JSON.parse(expanded.text).mcp.servers.e.command) === JSON.stringify(['${NODE}', '${A}/${B}'])
     && JSON.parse(expanded.text).mcp.servers.e.environment.BAD === '${X:-fallback}'
     && expanded.unresolved.length === 0);
+import {createHash} from 'node:crypto';
+import {readFileSync} from 'node:fs';
 import {planLayout} from '../../../dist/layout/plan.js';import {parse as yaml} from 'yaml';import {input,scratch} from '../../fixtures.mjs';
+const pinned = new URL('./fixtures/opencode-v2.0.20/', import.meta.url);
+test('OpenCode 2.0.20 schema excerpts pin nested servers, positive execution timeout, and oauth false', () => {
+  const {assets} = JSON.parse(readFileSync(new URL('sources.json', pinned), 'utf8'));
+  for (const file of ['positive-int.ts', 'mcp-remote.ts', 'mcp-info.ts']) {
+    const bytes = readFileSync(new URL(file, pinned));
+    assert.equal(createHash('sha256').update(bytes).digest('hex'), assets[file].fixtureSha256, file);
+  }
+  const remote = readFileSync(new URL('mcp-remote.ts', pinned), 'utf8');
+  const info = readFileSync(new URL('mcp-info.ts', pinned), 'utf8');
+  const positive = readFileSync(new URL('positive-int.ts', pinned), 'utf8');
+  assert.match(positive, /Schema\.isGreaterThan\(0\)/);
+  assert.match(info, /servers: Schema\.Record/);
+  assert.match(remote, /Schema\.Literal\("remote"\)/);
+  assert.match(remote, /Schema\.Literal\(false\)/);
+  assert.match(remote, /timeout: TimeoutConfig/);
+  const rendered = JSON.parse(renderOpencodeConfig({
+    'ah-pb-fixture': {command:'node', args:['server.mjs'], tool_timeout_sec:1.5, oauth:false},
+  }).text);
+  assert.equal(rendered.mcp.servers['ah-pb-fixture'].timeout.execution, 1500);
+  assert.equal('oauth' in rendered.mcp.servers['ah-pb-fixture'], false);
+  assert.deepEqual(renderOpencodeConfig({
+    'ah-pb-fixture': {command:'node', args:['server.mjs'], tool_timeout_sec:1.5, oauth:false},
+  }).dropped, [{name:'ah-pb-fixture', keys:['oauth']}]);
+});
 test('OpenCode: deny by default with read exceptions only on read-only agents',t=>{for(const tools of [['read','grep'],['read','edit']]){const [file]=planLayout(input(scratch(t),'opencode',{subagents:[{name:'reader',description:'first: next',prompt:'Body',tools}]})).files;const fm=yaml(file.content.split('---')[1]);assert.equal(fm.mode,'subagent');assert.equal(fm.description,'first: next');if(tools.includes('edit'))assert.equal(fm.permissions,undefined);else assert.deepEqual(fm.permissions.map(v=>[v.action,v.resource,v.effect]),[['*','*','deny'],['read','*','allow'],['grep','*','allow'],['read','*.env','ask'],['read','*.env.*','ask'],['read','*.env.example','allow']])}});

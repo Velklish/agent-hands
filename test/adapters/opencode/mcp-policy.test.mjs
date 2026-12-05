@@ -69,3 +69,44 @@ test('OpenCode stages root MCP and nested inherited resets together without adop
   fs.writeFileSync(file,JSON.stringify({...existing,agents:{...existing.agents,foreign:{model:'edited'}}}));
   await assert.rejects(applyLayout(plan,undefined,{stage:()=>assert.fail()}),e=>e instanceof LayoutMcpError && e.diagnostic.code==='edited-agent-reset');
 });
+
+test('OpenCode project file uses nested servers and keeps an old receipt beside foreign keys',async t=>{
+  const root=scratch(t), rel='opencode.json';
+  const servers=[{name:'ah-pb-fixture',definition:{command:'node',args:['server.mjs'],tool_timeout_sec:1.5}}];
+  const plan=planLayout(input(root,'opencode',{scope:'mcp',mcp:{compatibility:'report',removeEmpty:'keep'},servers}));
+  const preview=JSON.parse(plan.files[0].content);
+  assert.deepEqual(preview.mcp.servers['ah-pb-fixture'],{type:'local',command:['node','server.mjs'],timeout:{execution:1500}});
+  assert.equal('oauth' in preview.mcp.servers['ah-pb-fixture'],false);
+  const missing=JSON.parse(planLayout(input(root,'opencode',{servers:[{name:'ah-pb-fixture',definition:{command:'node'}}]})).files[0].content);
+  assert.equal('timeout' in missing.mcp.servers['ah-pb-fixture'],false);
+  const previous={target:'opencode',files:{},serverKeys:{[rel]:plan.mcpFingerprints.legacy}};
+  const existing={
+    $schema:'https://opencode.ai/config.json',model:'kept',
+    mcp:{timeout:{execution:999},servers:{foreign:{type:'local',command:['keep']},'ah-pb-fixture':{type:'local',command:['node','server.mjs']}}},
+  };
+  const file=put(root,rel,JSON.stringify(existing)+'\n');
+  await applyLayout(plan,previous);
+  const doc=JSON.parse(fs.readFileSync(file,'utf8'));
+  assert.equal(doc.model,'kept');
+  assert.equal(doc.$schema,existing.$schema);
+  assert.deepEqual(doc.mcp.timeout,{execution:999});
+  assert.deepEqual(doc.mcp.servers.foreign,existing.mcp.servers.foreign);
+  assert.deepEqual(doc.mcp.servers['ah-pb-fixture'],preview.mcp.servers['ah-pb-fixture']);
+});
+
+test('OpenCode refuses oauth, a bad transport, and a damaged document before changing bytes',async t=>{
+  const root=scratch(t), rel='opencode.json';
+  const remote={name:'remote',definition:{url:'https://example.test/mcp',oauth:false}};
+  assert.throws(()=>planLayout(input(root,'opencode',{servers:[remote]})),/Unknown definition field: oauth/);
+  assert.throws(()=>planLayout(input(root,'opencode',{mcp:{compatibility:'report'},servers:[remote]})),e=>e instanceof LayoutMcpError && e.diagnostic.code==='unsupported-fields' && e.diagnostic.keys.includes('oauth') && e.diagnostic.reason==='no project field');
+  assert.throws(()=>planLayout(input(root,'opencode',{servers:[{name:'alternate',definition:{type:'sse',url:'https://example.test/mcp'}}]})),/unsupported transport/);
+  const damaged='{"mcp":';
+  const file=put(root,rel,damaged);
+  const plan=planLayout(input(root,'opencode',{mcp:{compatibility:'report'},servers:[{name:'ah-pb-fixture',definition:{command:'node',tool_timeout_sec:1}}]}));
+  await assert.rejects(applyLayout(plan,undefined,{stage:()=>assert.fail()}),e=>e instanceof LayoutMcpError && e.diagnostic.code==='invalid-document');
+  assert.equal(fs.readFileSync(file,'utf8'),damaged);
+  const listed=JSON.stringify({mcp:{servers:[]},keep:true});
+  fs.writeFileSync(file,listed);
+  await assert.rejects(applyLayout(planLayout(input(root,'opencode',{servers:[{name:'ah-pb-fixture',definition:{command:'node'}}]})),undefined,{stage:()=>assert.fail()}),e=>e instanceof LayoutMcpError && e.diagnostic.code==='invalid-document');
+  assert.equal(fs.readFileSync(file,'utf8'),listed);
+});
