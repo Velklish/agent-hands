@@ -39,7 +39,9 @@ export interface ArtifactLayout extends Artifacts {
 type Store = LayoutArtifactStore & Required<Pick<LayoutArtifactStore, 'reject'>>;
 type Row = [rel: string, hash: string, mode: number];
 type PlannedArtifact = { identity: LayoutArtifactIdentity; entries: LayoutArtifactEntry[]; rows: Row[]; parents: Set<string> };
-type StoreDirectory = { location: string; ancestor: string; id: string; exists: boolean };
+type StorePath = { location: string; boundary: string };
+type StoreDirectory = { location: string; ancestry: string[]; exists: boolean };
+type PublishedArtifact = { target: string; absoluteTarget: string; assertCurrent(): void };
 type Inspection = VerificationConflict
   | { status: 'missing'; scope: StoreDirectory }
   | { status: 'verified' | 'incomplete'; scope: StoreDirectory; preimages: Map<string, string>; missing: string[] };
@@ -111,22 +113,43 @@ function planArtifact(group: string, entries: readonly LayoutArtifactEntry[], se
   return { identity: Object.freeze({ digest, target: path.join(store.artifacts, digest) }), entries: selected, rows, parents };
 }
 
-function locateStore(location: string, leaf = true): StoreDirectory | VerificationConflict {
-  const entry = lstatSync(location, stats);
-  if (!entry) {
-    const parentPath = path.dirname(location);
-    if (parentPath === location) return conflict('unreadable');
-    const parent = locateStore(parentPath, false);
-    if ('status' in parent) return parent;
-    return { ...parent, location: path.join(parent.location, path.basename(location)), exists: false };
+function storePath(store: LayoutArtifactStore): StorePath {
+  const location = path.resolve(store.artifacts);
+  const root = path.resolve(store.root);
+  // The legacy checkout store and artifact store can be siblings. Resolve aliases above
+  // their shared boundary, then require physical directories for the artifact store path.
+  let boundary = path.dirname(location);
+  while (path.relative(boundary, root) !== '' && !inside(boundary, root)) {
+    const parent = path.dirname(boundary);
+    if (parent === boundary) break;
+    boundary = parent;
   }
-  const physical = entry.isSymbolicLink() ? linkTarget(location) : realpathSync(location);
+  return { location, boundary };
+}
+
+function locateStore({ location, boundary }: StorePath, aboveBoundary = false): StoreDirectory | VerificationConflict {
+  const parentPath = path.dirname(location);
+  const atBoundary = location === boundary;
+  const parent = atBoundary ? undefined : locateStore({ location: parentPath, boundary });
+  if (parent && 'status' in parent) return parent;
+  const candidate = parent ? path.join(parent.location, path.basename(location)) : location;
+  if (parent && !parent.exists) return { ...parent, location: candidate };
+  const entry = lstatSync(candidate, stats);
+  if (!entry) {
+    if (parent) return { ...parent, location: candidate, exists: false };
+    if (parentPath === location) return conflict('unreadable');
+    const above = locateStore({ location: parentPath, boundary: parentPath }, true);
+    if ('status' in above) return above;
+    return { ...above, location: path.join(above.location, path.basename(location)), exists: false };
+  }
+  const physical = entry.isSymbolicLink() ? linkTarget(candidate) : realpathSync(candidate);
   if (typeof physical !== 'string') return physical;
-  if (leaf && entry.isSymbolicLink()) return conflict('outside-store');
+  if ((!aboveBoundary && entry.isSymbolicLink()) || (parent && path.relative(candidate, physical) !== ''))
+    return conflict('outside-store');
   const directory = lstatSync(physical, stats);
   if (!directory?.isDirectory()) return conflict('not-directory');
   if (!entry.isSymbolicLink() && entryId(entry) !== entryId(directory)) return conflict('unverifiable-identity');
-  return { location: physical, ancestor: physical, id: entryId(directory), exists: true };
+  return { location: physical, ancestry: [...(parent?.ancestry ?? []), entryId(directory)], exists: true };
 }
 
 function inside(directory: string, file: string) {
@@ -199,17 +222,17 @@ function inspectContents(plan: PlannedArtifact, physical: string, entry: BigIntS
   return { status: missing.length ? 'incomplete' : 'verified', scope, preimages, missing };
 }
 
-function inspect(plan: PlannedArtifact, target: string, location: string): Inspection {
+function inspect(plan: PlannedArtifact, target: string, store: StorePath): Inspection {
   try {
-    const scope = locateStore(location);
+    const scope = locateStore(store);
     if ('status' in scope) return scope;
     const physical = path.join(scope.location, plan.identity.digest);
-    const expected = path.join(location, plan.identity.digest);
+    const expected = path.join(store.location, plan.identity.digest);
     if (target !== expected && target !== physical)
-      return conflict(inside(location, target) || inside(scope.location, target) ? 'address-mismatch' : 'outside-store');
+      return conflict(inside(store.location, target) || inside(scope.location, target) ? 'address-mismatch' : 'outside-store');
     const entry = scope.exists ? lstatSync(physical, stats) : undefined;
     const result: Inspection = entry ? inspectContents(plan, physical, entry, scope) : { status: 'missing', scope };
-    if (!isDeepStrictEqual(locateStore(location), scope)) return conflict('unverifiable-identity');
+    if (!isDeepStrictEqual(locateStore(store), scope)) return conflict('unverifiable-identity');
     return result;
   } catch (error) {
     if (errno(error) === 'ELOOP') return conflict('broken-link');
@@ -218,8 +241,8 @@ function inspect(plan: PlannedArtifact, target: string, location: string): Inspe
   }
 }
 
-function checkPublication(plan: PlannedArtifact, store: Store, location: string) {
-  const result = inspect(plan, path.join(location, plan.identity.digest), location);
+function checkPublication(plan: PlannedArtifact, store: Store, paths: StorePath) {
+  const result = inspect(plan, path.join(paths.location, plan.identity.digest), paths);
   const target = plan.identity.target;
   if (result.status === 'conflict') {
     switch (result.code) {
@@ -232,19 +255,22 @@ function checkPublication(plan: PlannedArtifact, store: Store, location: string)
   return result;
 }
 
-function publish(plan: PlannedArtifact, store: Store): string {
-  const location = path.resolve(store.artifacts);
+function publish(plan: PlannedArtifact, store: Store, paths: StorePath): PublishedArtifact {
   const target = plan.identity.target;
-  let current = checkPublication(plan, store, location);
+  const published = (before: Inspection): PublishedArtifact => ({
+    target, absoluteTarget: path.join(paths.location, plan.identity.digest),
+    assertCurrent() {
+      if (!isDeepStrictEqual(checkPublication(plan, store, paths), before))
+        store.reject('modified-artifact', target);
+    },
+  });
+  let current = checkPublication(plan, store, paths);
   if (!current.scope.exists) {
     mkdirSync(current.scope.location, { recursive: true });
-    current = checkPublication(plan, store, location);
+    current = checkPublication(plan, store, paths);
   }
   const dir = path.join(current.scope.location, plan.identity.digest);
-  if (current.status === 'verified') {
-    sealSnapshot(dir);
-    return target;
-  }
+  if (current.status === 'verified') return published(current);
   const temporary = mkdtempSync(path.join(current.scope.location, '.artifact-'));
   try {
     for (const [index, [rel, , mode]] of plan.rows.entries()) {
@@ -256,14 +282,20 @@ function publish(plan: PlannedArtifact, store: Store): string {
     sealSnapshot(temporary);
     if (inspectContents(plan, temporary, lstatSync(temporary, { bigint: true }), current.scope).status !== 'verified')
       store.reject('modified-artifact', target);
-    const latest = checkPublication(plan, store, location);
+    const latest = checkPublication(plan, store, paths);
     if (!isDeepStrictEqual(latest.scope, current.scope)) store.reject('modified-artifact', target);
-    if (latest.status === 'verified') return target;
+    if (latest.status === 'verified') return published(latest);
     try { renameSync(temporary, dir); }
     catch (error) {
-      if (checkPublication(plan, store, location).status !== 'verified') throw error;
+      const occupied = checkPublication(plan, store, paths);
+      if (!isDeepStrictEqual(occupied.scope, current.scope)) store.reject('modified-artifact', target);
+      if (occupied.status !== 'verified') throw error;
+      return published(occupied);
     }
-    return target;
+    const actual = checkPublication(plan, store, paths);
+    if (actual.status !== 'verified' || !isDeepStrictEqual(actual.scope, current.scope))
+      return store.reject('modified-artifact', target);
+    return published(actual);
   } finally { removeTemporarySnapshot(temporary); }
 }
 
@@ -289,15 +321,16 @@ export function artifactLayout(groups: readonly string[], store: LayoutArtifactS
         throw error;
       }
       if (!artifact) return conflict('unverifiable-identity');
-      if (typeof target !== 'string' || !target || target.includes('\0') || target.split(/[\\/]/).includes('..'))
+      if (typeof target !== 'string' || !target || target.includes('\0')
+        || (target !== artifact.identity.target && target.split(/[\\/]/).includes('..')))
         return conflict('address-mismatch');
       const absolute = path.resolve(target);
-      const location = path.resolve(options.artifacts);
-      const before = inspect(artifact, absolute, location);
+      const paths = storePath(options);
+      const before = inspect(artifact, absolute, paths);
       if (before.status === 'conflict') return before;
       const identity = artifact.identity;
       const assertCurrent = () => {
-        if (!isDeepStrictEqual(inspect(artifact, absolute, location), before))
+        if (!isDeepStrictEqual(inspect(artifact, absolute, paths), before))
           throw new Error(`${identity.target}: published artifact changed`);
       };
       return before.status === 'incomplete'
@@ -306,7 +339,7 @@ export function artifactLayout(groups: readonly string[], store: LayoutArtifactS
     },
     prepare(name, entries) {
       const artifact = plan(name, entries);
-      return artifact ? publish(artifact, options) : null;
+      return artifact ? publish(artifact, options, storePath(options)).target : null;
     },
     commit: (root, staged, old, mutations) => commitLayout(root, staged, old, groups, group, options, mutations),
   };
@@ -315,35 +348,40 @@ export function artifactLayout(groups: readonly string[], store: LayoutArtifactS
 export const artifactGroup = (groups: readonly string[], rel: string) => groups.find((prefix) => rel.startsWith(`${prefix}/`)) ?? null;
 
 function commitLayout(root: string, staged: Staged[], old: Ownership, candidates: readonly string[], sharedGroup: Artifacts['group'], store: Store, mutations?: OutputMutations) {
+  const checkout = path.resolve(root);
   const groups = candidates.filter((group) => staged.some((entry) => sharedGroup(entry.rel) === group)
     || Object.keys(old.files).some((rel) => sharedGroup(rel) === group));
   const plan = groups.map((group) => ({
-    group, old: validateOld(root, group, old, store),
+    group, old: validateOld(checkout, group, old, store),
     artifact: planArtifact(group, staged, sharedGroup, store),
-    target: null as string | null,
+    published: null as PublishedArtifact | null,
   }));
-  for (const { artifact } of plan) if (artifact) checkPublication(artifact, store, path.resolve(store.artifacts));
-  for (const item of plan) if (item.artifact) item.target = publish(item.artifact, store);
+  const paths = storePath(store);
+  for (const { artifact } of plan) if (artifact) checkPublication(artifact, store, paths);
+  for (const item of plan) if (item.artifact) item.published = publish(item.artifact, store, paths);
   const switched: { destination: string; binding: ReturnType<typeof switchDirectoryBinding> }[] = [];
   try {
     for (const item of plan) {
-      const destination = path.join(root, item.group);
-      if (item.target && item.old && lstatSync(destination).isSymbolicLink()
-        && realpathSync(destination) === realpathSync(item.target)) continue;
-      if (mutations) mutations.bind(destination, item.target ?? null);
-      else switched.push({ destination, binding: switchDirectoryBinding(destination, item.target ?? null, { hadOld: item.old }) });
+      const destination = path.join(checkout, item.group);
+      const target = item.published?.absoluteTarget ?? null;
+      const unchanged = target && item.old && lstatSync(destination).isSymbolicLink()
+        && realpathSync(destination) === realpathSync(target);
+      item.published?.assertCurrent();
+      if (unchanged) continue;
+      if (mutations) mutations.bind(destination, target);
+      else switched.push({ destination, binding: switchDirectoryBinding(destination, target, { hadOld: item.old }) });
     }
   } catch (error) {
     for (const { binding } of switched.reverse()) binding.rollback();
     throw error;
   }
   return {
-    links: plan.map((item) => ({ rel: toPosix(item.group), target: item.target })),
+    links: plan.map((item) => ({ rel: toPosix(item.group), target: item.published?.target ?? null })),
     finalize() {
       for (const { binding } of switched) binding.finalize();
       for (const item of switched) {
         let dir = path.dirname(item.destination);
-        while (dir !== root && path.relative(root, dir) && existsSync(dir) && !readdirSync(dir).length) {
+        while (dir !== checkout && path.relative(checkout, dir) && existsSync(dir) && !readdirSync(dir).length) {
           rmdirSync(dir);
           dir = path.dirname(dir);
         }

@@ -155,7 +155,8 @@ the entries by `rel.localeCompare` and retains input order for ties. To reproduc
 `v0.3.0` address, use the same collation and supply the original renderer and staged
 values. Preserve the relative order of any entries whose names compare equal.
 Permutations of names that compare unequal give the same digest. The target is the
-digest directory under `artifacts`.
+digest directory under `artifacts`. If `artifacts` is relative, pass the returned
+target back from the same working directory or resolve it to an absolute path there.
 
 `verifyPublished(group, entries, target)` checks the supplied address, physical store,
 file names, hashes, POSIX execute bits and extra entries without writing. Publication
@@ -174,11 +175,16 @@ a dangling link, and `not-directory` when the expected store or snapshot is anot
 a failed filesystem read and `unverifiable-identity` reports an uncomputable or unstable
 identity. Pass `nestedLinks` for the supported links in the previous checkout layout.
 The published snapshot verifier requires physical directories and regular, singly linked
-files at the expected address.
+files at the expected address. The common directory shared by `root` and the parent
+of `artifacts` anchors the store. Every component from that directory to `artifacts`
+must be a physical directory once present.
 
 `prepare(group, entries)` publishes or reuses the same address and returns its path.
-The workspace alias switches during `apply`, through the layout's `commit`. An incomplete
-snapshot is preserved. The optional `reject(reason, location, files)` receives publication
+Publication seals the new snapshot. Reuse preserves the existing files and modes.
+The workspace alias switches during `apply`, through the layout's `commit`, which
+checks each target again immediately before its binding changes. An incomplete
+snapshot is preserved. The optional
+`reject(reason, location, files)` receives publication
 and checkout ownership refusals so callers can supply their own messages. Incomplete,
 unreadable, or unverifiable candidates refuse publication with `modified-artifact`.
 
