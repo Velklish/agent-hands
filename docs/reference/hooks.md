@@ -123,14 +123,16 @@ selection checks its physical snapshots again after the participant's final pre-
 
 On macOS arm64, the writer uses Node's built-in FFI and the Darwin directory-relative rename API.
 Before acquiring a writer lock, it queries each target volume for atomic exchange and exclusive
-rename support. A missing capability, unavailable FFI, the Node permission model or a different
-platform produces `Protected hook publication unavailable` before the transaction writes. Read-only
+rename support and checks that the staging helper can call FFI. The helper uses the working
+directory and environment captured by that check. A missing capability, unavailable FFI, the Node
+permission model or a different platform produces `Protected hook publication unavailable` before the transaction writes. Read-only
 planning, inspection and verification work independently of this check.
 
 | Verified environment | Hook transaction |
 | --- | --- |
 | macOS 27.0.1 arm64, Node 26.13.0, APFS with both capabilities | Publish, delete and recover |
 | Same host with `--no-experimental-ffi` or the Node permission model | Refuse before creating workspace state |
+| Caller enables FFI explicitly, helper inherits `NODE_OPTIONS=--no-experimental-ffi` | Refuse before workspace and account locks or participant staging |
 
 The writer prepares each reserve relative to an open, verified ancestor. A short-lived Node process
 inherits its directory descriptor, descends one directory at a time without following symbolic links,
@@ -152,8 +154,12 @@ coordination files must remain under the control of the transaction while it run
 To resume a historical v1 operation, supply its original participant. The reader validates the
 byte snapshots that v1 recorded. Before changing a target, it stages the desired images and pins their identities and digests
 in a compact v2 journal. This also handles a released journal at the 4 MiB limit. Recovery
-retains the original operation ID and participant decision. Before downgrading to
-v0.3.0, finish any open v2 operation with a compatible package and verify that
+retains the original operation ID and participant decision. If only the v1 envelope identifies
+the participant, the v2 checkpoint stores SHA-256 of its JSON-encoded string ID. This preserves
+the identity of unpaired UTF-16 surrogates. An older prerelease checkpoint holding only a raw
+UTF-8 digest can prove identity only for well-formed IDs without U+FFFD.
+
+Before downgrading to v0.3.0, finish any open v2 operation with a compatible package and verify that
 `inspectWorkspaceHookOperation` returns `pending: false`. Then switch versions. The v0.3.0 reader
 refuses an open v2 journal. A prerelease v2 journal missing the workspace identity cannot authorize
 recovery in this version.

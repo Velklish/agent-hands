@@ -1,7 +1,7 @@
 import { lstatSync, readFileSync, realpathSync, rmdirSync, unlinkSync } from 'node:fs';
 import path from 'node:path';
 import { sha256 } from '../layout/fs.js';
-import { assertProtectedVolume, protectedRename, stageImage, type DirectoryIdentity } from './protected-rename.js';
+import { assertProtectedVolume, protectedRename, stageImage, type PublicationWorkspace } from './protected-rename.js';
 
 type Identity = string | null;
 interface Publication {
@@ -181,7 +181,7 @@ function evidence(row:JournalTarget, direction:'before'|'after', terminal = fals
   return {slot,dir,prepared,finished:displaced || (terminal && image.id === null)};
 }
 
-function prepareImage(row:JournalTarget,p:PhysicalImages,direction:'before'|'after',source:ReturnType<typeof readHookImage>,value:string|null,workspace?:DirectoryIdentity) {
+function prepareImage(row:JournalTarget,p:PhysicalImages,direction:'before'|'after',source:ReturnType<typeof readHookImage>,value:string|null,workspace?:PublicationWorkspace) {
   const parent = path.dirname(row.file);
   let directory = parent;
   for (let i=0;i<p.ancestor.up;i++) directory=path.dirname(directory);
@@ -195,7 +195,7 @@ function prepareImage(row:JournalTarget,p:PhysicalImages,direction:'before'|'aft
 
 // The released journal still owns the recovery decision until this compact v2
 // checkpoint is published. Only the desired bytes need a durable staging slot.
-export function upgradeLegacyTargets(rows:readonly JournalTarget[],rollback:boolean,workspace:DirectoryIdentity) {
+export function upgradeLegacyTargets(rows:readonly JournalTarget[],rollback:boolean,workspace:PublicationWorkspace) {
   const targets = rows.map(row => {
     const source = readHookImage(row.file);
     if (!same(source.bytes,row.before) && !same(source.bytes,row.after) &&
@@ -212,7 +212,7 @@ export function upgradeLegacyTargets(rows:readonly JournalTarget[],rollback:bool
   checkSnapshots(targets.map(t=>t.row),'before');
   return targets.map(t=>t.row);
 }
-function writeTarget(row:JournalTarget, direction:'before'|'after', checkpoint:(() => void)|undefined, check:(image:ReturnType<typeof readHookImage>)=>void,workspace?:DirectoryIdentity) {
+function writeTarget(row:JournalTarget, direction:'before'|'after', checkpoint:(() => void)|undefined, check:(image:ReturnType<typeof readHookImage>)=>void,workspace?:PublicationWorkspace) {
   assertProtectedVolume([row.file]);
   const source = currentImage(row);
   check(source);
@@ -266,7 +266,7 @@ export function checkLatest(targets: readonly JournalTarget[]) {
   for (const row of targets) if (!latestMatches(row,currentImage(row))) throw new Error('Protected target changed');
 }
 
-export function applyTargets(journal: Journal, checkpoint?: () => void,workspace?:DirectoryIdentity) {
+export function applyTargets(journal: Journal, checkpoint?: () => void,workspace?:PublicationWorkspace) {
   if (journal.phase !== 'pending') throw new Error('Operation is terminal');
   checkLatest(journal.targets);
   for (const row of journal.targets) {
@@ -276,7 +276,7 @@ export function applyTargets(journal: Journal, checkpoint?: () => void,workspace
   checkSnapshots(journal.targets,'after');
 }
 
-export function finishReconciliation(journal: Journal, checkpoint?: () => void,workspace?:DirectoryIdentity) {
+export function finishReconciliation(journal: Journal, checkpoint?: () => void,workspace?:PublicationWorkspace) {
   if (journal.phase !== 'reconciling') throw new Error('Operation is not a reconciliation');
   const pending = (row: JournalTarget) => {
     const current = currentImage(row);
@@ -291,7 +291,7 @@ export function finishReconciliation(journal: Journal, checkpoint?: () => void,w
   checkSnapshots(journal.targets,'after');
 }
 
-export function rollbackTargets(journal: Journal, checkpoint?: () => void,workspace?:DirectoryIdentity) {
+export function rollbackTargets(journal: Journal, checkpoint?: () => void,workspace?:PublicationWorkspace) {
   if (journal.phase !== 'pending') throw new Error('Operation is terminal');
   const pending = (row: JournalTarget,current = currentImage(row)) => {
     if (isImage(row,current,'before')) return false;

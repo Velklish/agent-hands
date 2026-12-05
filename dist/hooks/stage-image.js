@@ -1,6 +1,8 @@
 // The parent passes an opened directory as fd 3. This short-lived process can
 // change cwd to that descriptor without affecting other users of the package.
 import { closeSync, constants, fchmodSync, fstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, writeFileSync } from 'node:fs';
+if (process.permission)
+    throw new Error('Protected hook publication unavailable');
 const ffi = process.getBuiltinModule('node:ffi');
 const { fchdir } = ffi.dlopen(null, { fchdir: { arguments: ['i32'], return: 'i32' } }).functions;
 const flags = constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW;
@@ -12,6 +14,17 @@ function enter(fd) {
     if (fchdir(fd) !== 0)
         throw new Error('Protected directory changed');
     return identity(fd);
+}
+if (process.argv[2] === '--probe') {
+    const fd = openSync('.', flags);
+    try {
+        enter(fd);
+    }
+    finally {
+        closeSync(fd);
+    }
+    writeFileSync(1, 'ready');
+    process.exit(0);
 }
 const { parts, ancestorIndex, ancestorId, mode, hasImage } = JSON.parse(process.argv[2]);
 let parentId = enter(3);

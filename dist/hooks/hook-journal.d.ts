@@ -1,4 +1,4 @@
-import { type DirectoryIdentity } from './protected-rename.js';
+import { type PublicationWorkspace } from './protected-rename.js';
 type Identity = string | null;
 interface Publication {
     directory: string;
@@ -56,7 +56,7 @@ export declare function readHookImage(file: string): {
     id: Identity;
 };
 export declare function checkSnapshots(targets: readonly JournalTarget[], direction: 'before' | 'after', terminal?: boolean): void;
-export declare function upgradeLegacyTargets(rows: readonly JournalTarget[], rollback: boolean, workspace: DirectoryIdentity): {
+export declare function upgradeLegacyTargets(rows: readonly JournalTarget[], rollback: boolean, workspace: PublicationWorkspace): {
     file: string;
     before: {
         sha256: string;
@@ -69,7 +69,7 @@ export declare function upgradeLegacyTargets(rows: readonly JournalTarget[], rol
 export declare function checkJournalTemporaries(journal: Journal, terminal?: boolean): void;
 export declare function cleanJournalTemporaries(journal: Journal): void;
 export declare function checkLatest(targets: readonly JournalTarget[]): void;
-export declare function applyTargets(journal: Journal, checkpoint?: () => void, workspace?: DirectoryIdentity): void;
-export declare function finishReconciliation(journal: Journal, checkpoint?: () => void, workspace?: DirectoryIdentity): void;
-export declare function rollbackTargets(journal: Journal, checkpoint?: () => void, workspace?: DirectoryIdentity): void;
+export declare function applyTargets(journal: Journal, checkpoint?: () => void, workspace?: PublicationWorkspace): void;
+export declare function finishReconciliation(journal: Journal, checkpoint?: () => void, workspace?: PublicationWorkspace): void;
+export declare function rollbackTargets(journal: Journal, checkpoint?: () => void, workspace?: PublicationWorkspace): void;
 export {};

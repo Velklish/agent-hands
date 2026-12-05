@@ -48,6 +48,15 @@ export function assertProtectedVolume(files) {
             throw unsupported();
     }
 }
+const helperScript = fileURLToPath(new URL('./stage-image.js', import.meta.url));
+export function qualifyStagingHelper() {
+    const runtime = { binary: process.execPath, cwd: process.cwd(), env: { ...process.env } };
+    const check = spawnSync(runtime.binary, [helperScript, '--probe'], { cwd: runtime.cwd, env: runtime.env,
+        stdio: ['ignore', 'pipe', 'ignore'], encoding: 'utf8' });
+    if (check.status !== 0 || check.stdout !== 'ready')
+        throw unsupported();
+    return runtime;
+}
 export function stageImage(parent, ancestor, workspace, value, mode) {
     const within = workspace && path.relative(workspace.directory, ancestor.directory);
     const anchor = workspace && within !== undefined && within !== '..' && !within.startsWith('..' + path.sep) ? workspace : ancestor;
@@ -59,7 +68,9 @@ export function stageImage(parent, ancestor, workspace, value, mode) {
             throw new Error('Protected directory changed');
         const options = { parts: components(parent), ancestorIndex: components(ancestor.directory).length,
             ancestorId: ancestor.id, mode, hasImage: value !== null };
-        const child = spawnSync(process.execPath, [fileURLToPath(new URL('./stage-image.js', import.meta.url)), JSON.stringify(options)], { stdio: ['pipe', 'pipe', 'pipe', fd], input: value ?? '', encoding: 'utf8' });
+        const runtime = workspace?.helper ?? qualifyStagingHelper();
+        const child = spawnSync(runtime.binary, [helperScript, JSON.stringify(options)], { cwd: runtime.cwd, env: runtime.env,
+            stdio: ['pipe', 'pipe', 'pipe', fd], input: value ?? '', encoding: 'utf8' });
         if (child.status !== 0)
             throw new Error('Protected staging failed');
         return JSON.parse(child.stdout);

@@ -306,3 +306,108 @@ test('the candidate completes a full-size v1 journal with the original operation
   assert.equal(fs.existsSync(pointer),false);
   assert.equal(fs.existsSync(journal),false);
 });
+
+test('recovery binds an envelope-only v1 participant to its exact JavaScript string across restart',async t=>{
+  const root=fs.realpathSync(scratch(t)),scope={root,target:'codex'};
+  const journal=marker(root),pointer=path.join(path.dirname(path.dirname(journal)),'pending');
+  const targets=[path.join(root,'.codex/hooks.json'),path.join(path.dirname(pointer),'codex/ownership.json')];
+  fs.mkdirSync(path.dirname(journal),{recursive:true,mode:0o700});
+  fs.mkdirSync(path.dirname(targets[0]),{recursive:true});
+  fs.writeFileSync(targets[0],'updated');
+  const id='abcdabcd-abcd-abcd-abcd-abcdabcdabcd';
+  const reference=JSON.stringify({id,journal,pointers:[pointer],targets});
+  const rows=targets.map((file,i)=>({file,before:null,after:i===0?'updated':null}));
+  const envelope={reference,participant:'owner-\ud800',journal:{version:1,phase:'pending',targets:rows}};
+  envelope.participant+='x'.repeat(4194304-Buffer.byteLength(JSON.stringify(envelope)));
+  const participant=envelope.participant;
+  fs.writeFileSync(pointer,reference);
+  fs.writeFileSync(journal,JSON.stringify(envelope));
+  assert.equal(fs.statSync(journal).size,4194304);
+  const stop=child(`
+    import {recoverWorkspaceHooks} from 'agent-hands';
+    import {readFileSync} from 'node:fs';
+    import {observePublication} from './test/hooks/observe-publication.mjs';
+    observePublication({before(from){if(from===process.argv[2])process.exit(79);}});
+    await recoverWorkspaceHooks(JSON.parse(process.argv[1]),{id:JSON.parse(readFileSync(process.argv[3])).participant,async stage(){},async finish(){}});
+  `,JSON.stringify(scope),targets[0],journal);
+  assert.equal(stop.status,79,stop.stderr);
+  const checkpoint=JSON.parse(read(journal));
+  assert.equal(checkpoint.journal.version,2);
+  const {createHash}=await import('node:crypto');
+  assert.equal(checkpoint.participantDigest,'json-sha256:'+createHash('sha256').update(JSON.stringify(participant)).digest('hex'));
+  const calls=[];
+  const peer=id=>({id,async stage(){assert.fail();},async finish(op,decision){calls.push([op,decision]);}});
+  const snapshots=()=>[journal,pointer,targets[0]].map(file=>[fs.statSync(file,{bigint:true}).ino,read(file)]);
+  const before=snapshots();
+  await assert.rejects(recoverWorkspaceHooks(scope,peer(participant.replace('\ud800','\ufffd'))),{message:'Recovery requires the original transaction participant'});
+  assert.deepEqual(calls,[]);
+  assert.deepEqual(snapshots(),before);
+  await recoverWorkspaceHooks(scope,peer(participant));
+  assert.deepEqual(calls,[[id,'rollback']]);
+  for (const file of [journal,pointer,...targets]) assert.equal(fs.existsSync(file),false);
+});
+
+test('the staging helper must have FFI before either lock or participant staging',t=>{
+  for (const available of [false,true]) {
+    const base=fs.realpathSync(scratch(t)),root=path.join(base,'project'),accountHome=path.join(base,'account');
+    fs.mkdirSync(root);fs.mkdirSync(accountHome);
+    const input={root,accountHome,selections:[selection(root)]};
+    const run=spawnSync(process.execPath,['--experimental-ffi','--input-type=module','-e',`
+      import assert from 'node:assert/strict';
+      import fs from 'node:fs';
+      import {prepareWorkspaceHooks,applyPreparedWorkspaceHooks} from 'agent-hands';
+      const input=JSON.parse(process.argv[1]),available=process.argv[2]==='yes';
+      assert.ok(process.getBuiltinModule('node:ffi'));
+      const calls=[];
+      const prepared=prepareWorkspaceHooks(input);
+      const apply=()=>applyPreparedWorkspaceHooks(prepared,{id:'ffi-check',async stage(op){calls.push(op);process.env.NODE_OPTIONS='--no-experimental-ffi';},
+        async finish(op,decision){calls.push(op,decision);}});
+      if (available) {
+        await apply();
+        assert.equal(calls.length,3); assert.equal(calls[0],calls[1]); assert.equal(calls[2],'commit');
+      } else {
+        try { await apply(); } catch(error) {
+          assert.deepEqual(calls,[]);
+          assert.deepEqual(fs.readdirSync(input.root),[]);
+          assert.deepEqual(fs.readdirSync(input.accountHome),[]);
+          assert.equal(error.message,'Protected hook publication unavailable');
+          process.exit(0);
+        }
+        assert.fail('expected refusal before any workspace or account write');
+      }
+    `,JSON.stringify(input),available?'yes':'no'],{encoding:'utf8',env:{...process.env,NODE_OPTIONS:available?'--experimental-ffi':'--no-experimental-ffi'}});
+    assert.equal(run.status,0,run.stderr);
+    if (available) assert.match(read(path.join(root,'.codex/hooks.json')),/first/);
+  }
+});
+
+test('older digest-only checkpoints recover only unambiguous participant IDs',async t=>{
+  const {createHash}=await import('node:crypto');
+  for (const id of ['legacy-owner','owner-\ufffd']) {
+    const root=fs.realpathSync(scratch(t)),scope={root,target:'codex'};
+    const journal=marker(root),pointer=path.join(path.dirname(path.dirname(journal)),'pending');
+    const targets=[path.join(root,'.codex/hooks.json'),path.join(path.dirname(pointer),'codex/ownership.json')];
+    fs.mkdirSync(path.dirname(journal),{recursive:true,mode:0o700});
+    const {fileIdentity,newHookJournal}=await import('../../dist/hooks/hook-journal.js');
+    const rootId=fileIdentity(root),op='abcdabcd-abcd-abcd-abcd-abcdabcdabcd';
+    const reference=JSON.stringify({id:op,journal,pointers:[pointer],targets,rootId});
+    const saved=newHookJournal(targets.map(file=>({file,before:null,after:null})),targets,'committed',rootId);
+    const raw=JSON.stringify({reference,participantDigest:createHash('sha256').update(id).digest('hex'),
+      journal:{...saved,recoveryDecision:'rollback'}});
+    fs.writeFileSync(pointer,reference);
+    fs.writeFileSync(journal,raw);
+    const calls=[];
+    const peer=owner=>({id:owner,async stage(){assert.fail();},async finish(actual,decision){calls.push([actual,decision]);}});
+    if (id==='legacy-owner') {
+      await recoverWorkspaceHooks(scope,peer(id));
+      assert.deepEqual(calls,[[op,'rollback']]);
+      assert.equal(fs.existsSync(journal),false);
+    } else {
+      for (const owner of [id,'owner-\ud800']) await assert.rejects(recoverWorkspaceHooks(scope,peer(owner)),
+        {message:'Recovery requires the original transaction participant'});
+      assert.deepEqual(calls,[]);
+      assert.equal(read(journal),raw);
+      assert.equal(read(pointer),reference);
+    }
+  }
+});
