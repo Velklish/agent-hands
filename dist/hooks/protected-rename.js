@@ -2,6 +2,8 @@
 // actual volume before creating the writer lock, a journal or a staging directory.
 import { closeSync, constants, fstatSync, lstatSync, openSync } from 'node:fs';
 import path from 'node:path';
+import { spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
 const swap = 2, exclusive = 4, noFollowAny = 16;
 const requiredCapabilities = 0x00040000 | 0x00080000;
 const unsupported = () => new Error('Protected hook publication unavailable');
@@ -12,6 +14,7 @@ function nativeLibrary() {
         const ffi = process.getBuiltinModule('node:ffi');
         if (ffi)
             return ffi.dlopen(null, {
+                fchdir: { arguments: ['i32'], return: 'i32' },
                 getattrlist: { arguments: ['pointer', 'pointer', 'pointer', 'u64', 'u32'], return: 'i32' },
                 renameatx_np: { arguments: ['i32', 'pointer', 'i32', 'pointer', 'u32'], return: 'i32' },
             });
@@ -43,6 +46,26 @@ export function assertProtectedVolume(files) {
             reply.readUInt32LE() !== reply.length ||
             (reply.readUInt32LE(8) & reply.readUInt32LE(24) & requiredCapabilities) !== requiredCapabilities)
             throw unsupported();
+    }
+}
+export function stageImage(parent, ancestor, workspace, value, mode) {
+    const within = workspace && path.relative(workspace.directory, ancestor.directory);
+    const anchor = workspace && within !== undefined && within !== '..' && !within.startsWith('..' + path.sep) ? workspace : ancestor;
+    const components = (directory) => path.relative(anchor.directory, directory).split(path.sep).filter(Boolean);
+    const fd = openSync(anchor.directory, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW);
+    try {
+        const stat = fstatSync(fd, { bigint: true });
+        if (anchor.id !== [stat.dev, stat.ino, stat.birthtimeNs].join(':'))
+            throw new Error('Protected directory changed');
+        const options = { parts: components(parent), ancestorIndex: components(ancestor.directory).length,
+            ancestorId: ancestor.id, mode, hasImage: value !== null };
+        const child = spawnSync(process.execPath, [fileURLToPath(new URL('./stage-image.js', import.meta.url)), JSON.stringify(options)], { stdio: ['pipe', 'pipe', 'pipe', fd], input: value ?? '', encoding: 'utf8' });
+        if (child.status !== 0)
+            throw new Error('Protected staging failed');
+        return JSON.parse(child.stdout);
+    }
+    finally {
+        closeSync(fd);
     }
 }
 export function protectedRename(from, to, exchange, anchor) {

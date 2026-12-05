@@ -1,7 +1,7 @@
-import { chmodSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmdirSync, unlinkSync, writeFileSync } from 'node:fs';
+import { lstatSync, readFileSync, realpathSync, rmdirSync, unlinkSync } from 'node:fs';
 import path from 'node:path';
 import { sha256 } from '../layout/fs.js';
-import { assertProtectedVolume, protectedRename } from './protected-rename.js';
+import { assertProtectedVolume, protectedRename, stageImage } from './protected-rename.js';
 export function fileIdentity(file) {
     const stat = lstatSync(file, { bigint: true, throwIfNoEntry: false });
     return stat ? `${stat.dev}:${stat.ino}:${stat.birthtimeNs}` : null;
@@ -16,6 +16,10 @@ function ancestor(file) {
     }
     return { up, id };
 }
+export const digest = (value) => value === null ? null : { sha256: sha256(value) };
+const hash = (value) => typeof value === 'string' ? sha256(value) : value?.sha256 ?? null;
+const same = (left, right) => left === right ||
+    ((typeof left === 'object' && left !== null || typeof right === 'object' && right !== null) && hash(left) === hash(right));
 export const journalLimit = 4 * 1024 * 1024;
 const text = (v) => v === null || (typeof v === 'string' && Buffer.byteLength(v) <= journalLimit && Buffer.from(v).toString() === v);
 const invalid = () => { throw new Error('Invalid protected operation'); };
@@ -68,7 +72,7 @@ function physicalImages(value, before, after, observed) {
             !id(proof.directoryId) || !(proof.from === null ? proof.fromHash === null :
             id(proof.from) && typeof proof.fromHash === 'string' && /^[0-9a-f]{64}$/.test(proof.fromHash)))
             return invalid();
-        const matchesSource = (bytes, key) => proof.from === key && proof.fromHash === (bytes === null ? null : sha256(bytes));
+        const matchesSource = (bytes, key) => proof.from === key && proof.fromHash === hash(bytes);
         if (record === 'forward' ? !matchesSource(previous.at(-1), previousIds.at(-1)) :
             !matchesSource(after, p.after) && !observed.some((bytes, i) => matchesSource(bytes, p.observed[i])))
             return invalid();
@@ -102,12 +106,14 @@ export function parseHookJournal(raw, allowed) {
     const decision = 'recoveryDecision' in doc ? doc.recoveryDecision : undefined;
     if (decision !== undefined && (version !== 2 || decision !== 'rollback' || !['reconciling', 'committed'].includes(doc.phase)))
         return invalid();
+    const image = (v) => text(v) || (version === 2 && !!v && typeof v === 'object' &&
+        'sha256' in v && typeof v.sha256 === 'string' && /^[a-f0-9]{64}$/.test(v.sha256) && Object.keys(v).length === 1);
     const targets = doc.targets.map((row, i) => {
-        if (!row || typeof row !== 'object' || !('file' in row) || row.file !== allowed[i] || !('before' in row) || !text(row.before) || !('after' in row) || !text(row.after))
+        if (!row || typeof row !== 'object' || !('file' in row) || row.file !== allowed[i] || !('before' in row) || !image(row.before) || !('after' in row) || !image(row.after))
             return invalid();
         safePath(allowed[i]);
         const observed = 'observed' in row ? row.observed : [];
-        if (!Array.isArray(observed) || observed.length > 4 || !observed.every(text))
+        if (!Array.isArray(observed) || observed.length > 4 || !observed.every(image))
             return invalid();
         const physical = version === 2 ? physicalImages('physical' in row ? row.physical : null, row.before, row.after, observed) : undefined;
         return { ...(physical && { physical }), file: allowed[i], before: row.before, after: row.after, ...(observed.length ? { observed } : {}) };
@@ -131,7 +137,7 @@ export function readHookImage(file) {
     return { bytes, id };
 }
 function isImage(row, current, direction, terminal = false) {
-    if (current.bytes !== row[direction])
+    if (!same(current.bytes, row[direction]))
         return false;
     const p = row.physical;
     if (!p)
@@ -144,8 +150,8 @@ function isImage(row, current, direction, terminal = false) {
     if (p.after !== undefined)
         return current.id === p.after && evidence(row, 'after', terminal)?.finished === true;
     if (row.observed?.length)
-        return current.bytes === row.observed.at(-1) && current.id === p.observed.at(-1);
-    return row.before === row.after && current.id === p.before;
+        return same(current.bytes, row.observed.at(-1)) && current.id === p.observed.at(-1);
+    return same(row.before, row.after) && current.id === p.before;
 }
 export function checkSnapshots(targets, direction, terminal = false) {
     for (const row of targets) {
@@ -169,10 +175,45 @@ function evidence(row, direction, terminal = false) {
         throw new Error('Protected publication directory changed');
     const image = readHookImage(slot);
     const displaced = image.id === proof.from && (image.bytes === null ? null : sha256(image.bytes)) === proof.fromHash;
-    const prepared = image.id === (direction === 'after' ? p.after : p.restored) && image.bytes === row[direction];
+    const prepared = image.id === (direction === 'after' ? p.after : p.restored) && same(image.bytes, row[direction]);
     if (!prepared && !displaced && !(terminal && image.id === null))
         throw new Error('Protected target has an unrecognized value in ' + slot);
     return { slot, dir, prepared, finished: displaced || (terminal && image.id === null) };
+}
+function prepareImage(row, p, direction, source, value, workspace) {
+    const parent = path.dirname(row.file);
+    let directory = parent;
+    for (let i = 0; i < p.ancestor.up; i++)
+        directory = path.dirname(directory);
+    const mode = (lstatSync(row.file, { throwIfNoEntry: false })?.mode ?? 0o600) & 0o777;
+    const staged = stageImage(parent, { directory, id: p.ancestor.id }, workspace, value, mode);
+    p.ancestor = { up: 0, id: staged.parentId };
+    p[direction === 'after' ? 'after' : 'restored'] = staged.imageId;
+    p[direction === 'after' ? 'forward' : 'undo'] = { directory: staged.directory, directoryId: staged.directoryId,
+        from: source.id, fromHash: hash(source.bytes) };
+}
+// The released journal still owns the recovery decision until this compact v2
+// checkpoint is published. Only the desired bytes need a durable staging slot.
+export function upgradeLegacyTargets(rows, rollback, workspace) {
+    const targets = rows.map(row => {
+        const source = readHookImage(row.file);
+        if (!same(source.bytes, row.before) && !same(source.bytes, row.after) &&
+            !(rollback && row.observed?.some(value => same(value, source.bytes))))
+            throw new Error('Protected target has an unrecognized value');
+        const desired = rollback ? row.before : row.after;
+        if (desired !== null && typeof desired !== 'string')
+            return invalid();
+        const physical = { before: source.id, ancestor: ancestor(row.file), observed: [] };
+        return { source, desired, row: { file: row.file, before: digest(source.bytes), after: digest(desired), physical } };
+    });
+    for (const { row, source, desired } of targets)
+        if (source.bytes !== desired) {
+            prepareImage(row, row.physical, 'after', source, desired, workspace);
+            if (!evidence(row, 'after')?.prepared)
+                throw new Error('Protected target changed');
+        }
+    checkSnapshots(targets.map(t => t.row), 'before');
+    return targets.map(t => t.row);
 }
 function writeTarget(row, direction, checkpoint, check, workspace) {
     assertProtectedVolume([row.file]);
@@ -182,24 +223,10 @@ function writeTarget(row, direction, checkpoint, check, workspace) {
     const parent = path.dirname(row.file);
     const p = row.physical ?? { before: source.id, observed: [], ancestor: ancestor(row.file) };
     const record = direction === 'after' ? 'forward' : 'undo';
-    const idKey = direction === 'after' ? 'after' : 'restored';
     if (!p[record]) {
-        mkdirSync(parent, { recursive: true });
-        const dir = mkdtempSync(path.join(parent, '.layout-'));
-        const slot = path.join(dir, 'image');
-        if (value !== null) {
-            const mode = (lstatSync(row.file, { throwIfNoEntry: false })?.mode ?? 0o600) & 0o777;
-            writeFileSync(slot, value, { flag: 'wx', mode });
-            chmodSync(slot, mode);
-        }
-        p[idKey] = fileIdentity(slot);
-        p[record] = { directory: path.basename(dir), directoryId: fileIdentity(dir), from: source.id,
-            fromHash: source.bytes === null ? null : sha256(source.bytes) };
-        if (p.ancestor.up > 0) {
-            const created = ancestor(row.file);
-            currentImage(row); // Keep the original ancestor pinned while descending into a new directory.
-            p.ancestor = created;
-        }
+        if (value !== null && typeof value !== 'string')
+            return invalid();
+        prepareImage(row, p, direction, source, value, workspace);
         if (row.physical) {
             if (!checkpoint)
                 throw new Error('Missing publication checkpoint');
@@ -245,7 +272,7 @@ export function cleanJournalTemporaries(journal) {
 function latestMatches(row, current) {
     if (!row.observed?.length)
         return isImage(row, current, 'before');
-    return current.bytes === row.observed.at(-1) && (!row.physical || current.id === row.physical.observed.at(-1));
+    return same(current.bytes, row.observed.at(-1)) && (!row.physical || current.id === row.physical.observed.at(-1));
 }
 export function checkLatest(targets) {
     for (const row of targets)
@@ -257,7 +284,7 @@ export function applyTargets(journal, checkpoint, workspace) {
         throw new Error('Operation is terminal');
     checkLatest(journal.targets);
     for (const row of journal.targets) {
-        if ((row.observed?.length ? row.observed.at(-1) : row.before) !== row.after)
+        if (!same(row.observed?.length ? row.observed.at(-1) : row.before, row.after))
             writeTarget(row, 'after', checkpoint, image => { if (!latestMatches(row, image))
                 throw new Error('Protected target changed'); }, workspace);
     }
@@ -288,7 +315,7 @@ export function rollbackTargets(journal, checkpoint, workspace) {
     const pending = (row, current = currentImage(row)) => {
         if (isImage(row, current, 'before'))
             return false;
-        const observed = row.observed?.some((bytes, i) => bytes === current.bytes && (!row.physical || row.physical.observed[i] === current.id));
+        const observed = row.observed?.some((bytes, i) => same(bytes, current.bytes) && (!row.physical || row.physical.observed[i] === current.id));
         if (!isImage(row, current, 'after') && !observed)
             throw new Error('Protected target has an unrecognized value');
         return true;

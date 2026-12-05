@@ -113,8 +113,10 @@ The prepared plan's `registrations` lists the harness, requested version, known 
 
 The package journals the operation before staging and records the decision before calling `finish`. On restart, call `inspectWorkspaceHookOperation({root, accountHome?})`. Supply the account home if registration was possible: its journal can already exist before the project pointer is published. Account snapshots stay in the account's private transaction directory. If another project holds the account journal, inspection returns `pending: false` and `blockedBy: 'another-project'` without identifying that project. Resume recovery from the project where the transaction began. If pending, call `recoverWorkspaceHooks({root, targets, accountHome?}, participant)` with the recorded target selection and original participant. Include the original account home for registration and explicit account-scoped batches. Recovery checks the saved file images even when the journal already records a terminal decision. Recovery refuses unknown file contents; it does not overwrite a concurrent edit. A missing journal or unrecognized partial native write requires reconciliation before retry. A participant with only in-memory undo cannot provide restart recovery.
 
-New operations write a v2 journal that identifies the physical workspace root. The writer reserves
-space in the 4 MiB journal for publication and rollback checkpoints before staging. Recovery checks
+New operations record the physical workspace root in both the v2 journal and its surviving pointers.
+Reconciliation checks that identity before accepting evidence for a missing journal. The writer
+reserves space in the 4 MiB journal for publication, registration and rollback checkpoints before
+staging. Verified external registration outputs are recorded by digest and file identity. Recovery checks
 the root, file identities and bytes before changing a protected target or finishing the participant.
 A same-byte replacement stops recovery. A staging refusal preserves native files. An unchanged
 selection checks its physical snapshots again after the participant's final pre-commit callback.
@@ -130,6 +132,9 @@ planning, inspection and verification work independently of this check.
 | macOS 27.0.1 arm64, Node 26.13.0, APFS with both capabilities | Publish, delete and recover |
 | Same host with `--no-experimental-ffi` or the Node permission model | Refuse before creating workspace state |
 
+The writer prepares each reserve relative to an open, verified ancestor. A short-lived Node process
+inherits its directory descriptor, descends one directory at a time without following symbolic links,
+and creates the image exclusively. It writes and sets permissions through the open file descriptor.
 For replacement, the writer exchanges the prepared file with the live file. For deletion, it moves
 the live inode to an empty reserved name. The journal identifies the private sibling directory
 `.layout-*` and its `image` entry for each publication. Recovery verifies the displaced inode
@@ -145,8 +150,9 @@ reserved entries that reconciliation cannot identify. These private directories 
 coordination files must remain under the control of the transaction while it runs.
 
 To resume a historical v1 operation, supply its original participant. The reader validates the
-byte snapshots that v1 recorded. Before the first recovery write, it pins the current physical
-images in a v2 journal and preserves the original participant decision. Before downgrading to
+byte snapshots that v1 recorded. Before changing a target, it stages the desired images and pins their identities and digests
+in a compact v2 journal. This also handles a released journal at the 4 MiB limit. Recovery
+retains the original operation ID and participant decision. Before downgrading to
 v0.3.0, finish any open v2 operation with a compatible package and verify that
 `inspectWorkspaceHookOperation` returns `pending: false`. Then switch versions. The v0.3.0 reader
 refuses an open v2 journal. A prerelease v2 journal missing the workspace identity cannot authorize

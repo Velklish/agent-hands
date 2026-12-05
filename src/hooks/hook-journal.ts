@@ -1,7 +1,7 @@
-import { chmodSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmdirSync, unlinkSync, writeFileSync } from 'node:fs';
+import { lstatSync, readFileSync, realpathSync, rmdirSync, unlinkSync } from 'node:fs';
 import path from 'node:path';
 import { sha256 } from '../layout/fs.js';
-import { assertProtectedVolume, protectedRename, type DirectoryIdentity } from './protected-rename.js';
+import { assertProtectedVolume, protectedRename, stageImage, type DirectoryIdentity } from './protected-rename.js';
 
 type Identity = string | null;
 interface Publication {
@@ -35,7 +35,15 @@ function ancestor(file: string) {
   return {up,id};
 }
 export interface TargetChange { readonly file: string; readonly before: string | null; readonly after: string | null; readonly observed?: readonly (string | null)[]; readonly physical?: PhysicalImages }
-export interface Journal { readonly version: 1 | 2; readonly rootId?:string; readonly recoveryDecision?:'rollback'; readonly phase: 'staging' | 'pending' | 'committed' | 'aborted' | 'reconciling'; readonly targets: readonly TargetChange[] }
+type Image = string | null | {sha256:string};
+interface JournalTarget extends Omit<TargetChange,'before'|'after'|'observed'> {
+  readonly before: Image; readonly after: Image; readonly observed?:readonly Image[];
+}
+export const digest = (value:string|null) => value === null ? null : {sha256:sha256(value)};
+const hash = (value:Image) => typeof value === 'string' ? sha256(value) : value?.sha256 ?? null;
+const same = (left:Image,right:Image) => left === right ||
+  ((typeof left === 'object' && left !== null || typeof right === 'object' && right !== null) && hash(left) === hash(right));
+export interface Journal { readonly version: 1 | 2; readonly rootId?:string; readonly recoveryDecision?:'rollback'; readonly phase: 'staging' | 'pending' | 'committed' | 'aborted' | 'reconciling'; readonly targets: readonly JournalTarget[] }
 export const journalLimit = 4 * 1024 * 1024;
 const text = (v: unknown): v is string | null => v === null || (typeof v === 'string' && Buffer.byteLength(v) <= journalLimit && Buffer.from(v).toString() === v);
 const invalid = (): never => { throw new Error('Invalid protected operation'); };
@@ -63,9 +71,9 @@ export function snapshot(file: string): string | null {
   return value;
 }
 
-function physicalImages(value: unknown, before: string|null, after: string|null, observed: readonly (string|null)[]): PhysicalImages {
+function physicalImages(value: unknown, before:Image, after:Image, observed:readonly Image[]): PhysicalImages {
   const id = (v: unknown): v is string => typeof v === 'string' && /^\d+:\d+:-?\d+$/.test(v);
-  const matches = (key: unknown, bytes: string|null) => bytes === null ? key === null : id(key);
+  const matches = (key: unknown, bytes: Image) => bytes === null ? key === null : id(key);
   if (!value || typeof value !== 'object' || !('before' in value) || !matches(value.before,before) ||
       ('after' in value && !matches(value.after,after)) || ('restored' in value && !matches(value.restored,before)) ||
       !('observed' in value) || !Array.isArray(value.observed) || value.observed.length !== observed.length ||
@@ -82,8 +90,8 @@ function physicalImages(value: unknown, before: string|null, after: string|null,
         typeof proof.directory !== 'string' || !/^\.layout-[a-zA-Z0-9]{6}$/.test(proof.directory) ||
         !id(proof.directoryId) || !(proof.from === null ? proof.fromHash === null :
           id(proof.from) && typeof proof.fromHash === 'string' && /^[0-9a-f]{64}$/.test(proof.fromHash))) return invalid();
-    const matchesSource = (bytes:string|null,key:Identity|undefined) =>
-      proof.from === key && proof.fromHash === (bytes === null ? null : sha256(bytes));
+    const matchesSource = (bytes:Image,key:Identity|undefined) =>
+      proof.from === key && proof.fromHash === hash(bytes);
     if (record === 'forward' ? !matchesSource(previous.at(-1)!,previousIds.at(-1)) :
         !matchesSource(after,p.after) && !observed.some((bytes,i)=>matchesSource(bytes,p.observed[i]))) return invalid();
   }
@@ -108,18 +116,20 @@ export function parseHookJournal(raw: string, allowed: readonly string[]): Journ
   if (version === 2 && (typeof rootId !== 'string' || !/^\d+:\d+:-?\d+$/.test(rootId))) return invalid();
   const decision = 'recoveryDecision' in doc ? doc.recoveryDecision : undefined;
   if (decision !== undefined && (version !== 2 || decision !== 'rollback' || !['reconciling','committed'].includes(doc.phase))) return invalid();
-  const targets = doc.targets.map((row: unknown,i): TargetChange => {
-    if (!row || typeof row !== 'object' || !('file' in row) || row.file !== allowed[i] || !('before' in row) || !text(row.before) || !('after' in row) || !text(row.after)) return invalid();
+  const image = (v:unknown):v is Image => text(v) || (version === 2 && !!v && typeof v === 'object' &&
+    'sha256' in v && typeof v.sha256 === 'string' && /^[a-f0-9]{64}$/.test(v.sha256) && Object.keys(v).length === 1);
+  const targets = doc.targets.map((row: unknown,i): JournalTarget => {
+    if (!row || typeof row !== 'object' || !('file' in row) || row.file !== allowed[i] || !('before' in row) || !image(row.before) || !('after' in row) || !image(row.after)) return invalid();
     safePath(allowed[i]);
     const observed = 'observed' in row ? row.observed : [];
-    if (!Array.isArray(observed) || observed.length > 4 || !observed.every(text)) return invalid();
+    if (!Array.isArray(observed) || observed.length > 4 || !observed.every(image)) return invalid();
     const physical = version === 2 ? physicalImages('physical' in row ? row.physical : null,row.before,row.after,observed) : undefined;
     return { ...(physical && {physical}),file:allowed[i], before:row.before, after:row.after, ...(observed.length ? { observed } : {}) };
   });
   return { version, phase:doc.phase, targets, ...(typeof rootId === 'string' && {rootId}), ...(decision && {recoveryDecision:decision}) };
 }
 
-function currentImage(row: TargetChange) {
+function currentImage(row: JournalTarget) {
   if (row.physical) {
     let directory = path.dirname(row.file);
     for (let i=0;i<row.physical.ancestor.up;i++) directory = path.dirname(directory);
@@ -134,8 +144,8 @@ export function readHookImage(file: string) {
   return {bytes,id};
 }
 
-function isImage(row: TargetChange, current: ReturnType<typeof currentImage>, direction: 'before'|'after', terminal = false) {
-  if (current.bytes !== row[direction]) return false;
+function isImage(row: JournalTarget, current: ReturnType<typeof currentImage>, direction: 'before'|'after', terminal = false) {
+  if (!same(current.bytes,row[direction])) return false;
   const p = row.physical;
   if (!p) return true;
   if (direction === 'before') {
@@ -143,16 +153,16 @@ function isImage(row: TargetChange, current: ReturnType<typeof currentImage>, di
     return current.id === p.before;
   }
   if (p.after !== undefined) return current.id === p.after && evidence(row,'after',terminal)?.finished === true;
-  if (row.observed?.length) return current.bytes === row.observed.at(-1) && current.id === p.observed.at(-1);
-  return row.before === row.after && current.id === p.before;
+  if (row.observed?.length) return same(current.bytes,row.observed.at(-1)!) && current.id === p.observed.at(-1);
+  return same(row.before,row.after) && current.id === p.before;
 }
-export function checkSnapshots(targets: readonly TargetChange[], direction: 'before' | 'after',terminal = false) {
+export function checkSnapshots(targets: readonly JournalTarget[], direction: 'before' | 'after',terminal = false) {
   for (const row of targets) {
     if (!isImage(row,currentImage(row),direction,terminal)) throw new Error('Protected target changed');
   }
 }
 
-function evidence(row:TargetChange, direction:'before'|'after', terminal = false) {
+function evidence(row:JournalTarget, direction:'before'|'after', terminal = false) {
   const p = row.physical;
   const proof = direction === 'after' ? p?.forward : p?.undo;
   if (!p || !proof) return undefined;
@@ -165,13 +175,44 @@ function evidence(row:TargetChange, direction:'before'|'after', terminal = false
       stat.uid !== process.getuid?.() || realpathSync(dir) !== dir) throw new Error('Protected publication directory changed');
   const image = readHookImage(slot);
   const displaced = image.id === proof.from && (image.bytes === null ? null : sha256(image.bytes)) === proof.fromHash;
-  const prepared = image.id === (direction === 'after' ? p.after : p.restored) && image.bytes === row[direction];
+  const prepared = image.id === (direction === 'after' ? p.after : p.restored) && same(image.bytes,row[direction]);
   if (!prepared && !displaced && !(terminal && image.id === null))
     throw new Error('Protected target has an unrecognized value in '+slot);
   return {slot,dir,prepared,finished:displaced || (terminal && image.id === null)};
 }
 
-function writeTarget(row:TargetChange, direction:'before'|'after', checkpoint:(() => void)|undefined, check:(image:ReturnType<typeof readHookImage>)=>void,workspace?:DirectoryIdentity) {
+function prepareImage(row:JournalTarget,p:PhysicalImages,direction:'before'|'after',source:ReturnType<typeof readHookImage>,value:string|null,workspace?:DirectoryIdentity) {
+  const parent = path.dirname(row.file);
+  let directory = parent;
+  for (let i=0;i<p.ancestor.up;i++) directory=path.dirname(directory);
+  const mode = (lstatSync(row.file,{throwIfNoEntry:false})?.mode ?? 0o600) & 0o777;
+  const staged = stageImage(parent,{directory,id:p.ancestor.id},workspace,value,mode);
+  p.ancestor = {up:0,id:staged.parentId};
+  p[direction === 'after' ? 'after' : 'restored'] = staged.imageId;
+  p[direction === 'after' ? 'forward' : 'undo'] = {directory:staged.directory,directoryId:staged.directoryId,
+    from:source.id,fromHash:hash(source.bytes)};
+}
+
+// The released journal still owns the recovery decision until this compact v2
+// checkpoint is published. Only the desired bytes need a durable staging slot.
+export function upgradeLegacyTargets(rows:readonly JournalTarget[],rollback:boolean,workspace:DirectoryIdentity) {
+  const targets = rows.map(row => {
+    const source = readHookImage(row.file);
+    if (!same(source.bytes,row.before) && !same(source.bytes,row.after) &&
+        !(rollback && row.observed?.some(value=>same(value,source.bytes)))) throw new Error('Protected target has an unrecognized value');
+    const desired = rollback ? row.before : row.after;
+    if (desired !== null && typeof desired !== 'string') return invalid();
+    const physical:PhysicalImages = {before:source.id,ancestor:ancestor(row.file),observed:[]};
+    return {source,desired,row:{file:row.file,before:digest(source.bytes),after:digest(desired),physical}};
+  });
+  for (const {row,source,desired} of targets) if (source.bytes !== desired) {
+    prepareImage(row,row.physical,'after',source,desired,workspace);
+    if (!evidence(row,'after')?.prepared) throw new Error('Protected target changed');
+  }
+  checkSnapshots(targets.map(t=>t.row),'before');
+  return targets.map(t=>t.row);
+}
+function writeTarget(row:JournalTarget, direction:'before'|'after', checkpoint:(() => void)|undefined, check:(image:ReturnType<typeof readHookImage>)=>void,workspace?:DirectoryIdentity) {
   assertProtectedVolume([row.file]);
   const source = currentImage(row);
   check(source);
@@ -179,24 +220,9 @@ function writeTarget(row:TargetChange, direction:'before'|'after', checkpoint:((
   const parent = path.dirname(row.file);
   const p = row.physical ?? {before:source.id,observed:[],ancestor:ancestor(row.file)} as PhysicalImages;
   const record = direction === 'after' ? 'forward' : 'undo';
-  const idKey = direction === 'after' ? 'after' : 'restored';
   if (!p[record]) {
-    mkdirSync(parent,{recursive:true});
-    const dir = mkdtempSync(path.join(parent,'.layout-'));
-    const slot = path.join(dir,'image');
-    if (value !== null) {
-      const mode = (lstatSync(row.file,{throwIfNoEntry:false})?.mode ?? 0o600) & 0o777;
-      writeFileSync(slot,value,{flag:'wx',mode});
-      chmodSync(slot,mode);
-    }
-    p[idKey] = fileIdentity(slot);
-    p[record] = {directory:path.basename(dir),directoryId:fileIdentity(dir)!,from:source.id,
-      fromHash:source.bytes === null ? null : sha256(source.bytes)};
-    if (p.ancestor.up > 0) {
-      const created = ancestor(row.file);
-      currentImage(row); // Keep the original ancestor pinned while descending into a new directory.
-      p.ancestor = created;
-    }
+    if (value !== null && typeof value !== 'string') return invalid();
+    prepareImage(row,p,direction,source,value,workspace);
     if (row.physical) {
       if (!checkpoint) throw new Error('Missing publication checkpoint');
       checkpoint();
@@ -232,11 +258,11 @@ export function cleanJournalTemporaries(journal:Journal) {
   }
 }
 
-function latestMatches(row: TargetChange, current: ReturnType<typeof currentImage>) {
+function latestMatches(row: JournalTarget, current: ReturnType<typeof currentImage>) {
   if (!row.observed?.length) return isImage(row,current,'before');
-  return current.bytes === row.observed.at(-1) && (!row.physical || current.id === row.physical.observed.at(-1));
+  return same(current.bytes,row.observed.at(-1)!) && (!row.physical || current.id === row.physical.observed.at(-1));
 }
-export function checkLatest(targets: readonly TargetChange[]) {
+export function checkLatest(targets: readonly JournalTarget[]) {
   for (const row of targets) if (!latestMatches(row,currentImage(row))) throw new Error('Protected target changed');
 }
 
@@ -244,7 +270,7 @@ export function applyTargets(journal: Journal, checkpoint?: () => void,workspace
   if (journal.phase !== 'pending') throw new Error('Operation is terminal');
   checkLatest(journal.targets);
   for (const row of journal.targets) {
-    if ((row.observed?.length ? row.observed.at(-1) : row.before) !== row.after)
+    if (!same(row.observed?.length ? row.observed.at(-1)! : row.before,row.after))
       writeTarget(row,'after',checkpoint,image => { if (!latestMatches(row,image)) throw new Error('Protected target changed'); },workspace);
   }
   checkSnapshots(journal.targets,'after');
@@ -252,7 +278,7 @@ export function applyTargets(journal: Journal, checkpoint?: () => void,workspace
 
 export function finishReconciliation(journal: Journal, checkpoint?: () => void,workspace?:DirectoryIdentity) {
   if (journal.phase !== 'reconciling') throw new Error('Operation is not a reconciliation');
-  const pending = (row: TargetChange) => {
+  const pending = (row: JournalTarget) => {
     const current = currentImage(row);
     if (isImage(row,current,'after')) return false;
     if (!isImage(row,current,'before')) throw new Error('Protected target has an unrecognized value');
@@ -267,9 +293,9 @@ export function finishReconciliation(journal: Journal, checkpoint?: () => void,w
 
 export function rollbackTargets(journal: Journal, checkpoint?: () => void,workspace?:DirectoryIdentity) {
   if (journal.phase !== 'pending') throw new Error('Operation is terminal');
-  const pending = (row: TargetChange,current = currentImage(row)) => {
+  const pending = (row: JournalTarget,current = currentImage(row)) => {
     if (isImage(row,current,'before')) return false;
-    const observed = row.observed?.some((bytes,i) => bytes === current.bytes && (!row.physical || row.physical.observed[i] === current.id));
+    const observed = row.observed?.some((bytes,i) => same(bytes,current.bytes) && (!row.physical || row.physical.observed[i] === current.id));
     if (!isImage(row,current,'after') && !observed) throw new Error('Protected target has an unrecognized value');
     return true;
   };

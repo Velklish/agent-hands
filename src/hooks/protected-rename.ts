@@ -2,6 +2,8 @@
 // actual volume before creating the writer lock, a journal or a staging directory.
 import { closeSync, constants, fstatSync, lstatSync, openSync } from 'node:fs';
 import path from 'node:path';
+import { spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
 
 const swap = 2, exclusive = 4, noFollowAny = 16;
 const requiredCapabilities = 0x00040000 | 0x00080000;
@@ -12,6 +14,7 @@ function nativeLibrary() {
   try {
     const ffi = process.getBuiltinModule('node:ffi') as typeof import('node:ffi') | undefined;
     if (ffi) return ffi.dlopen(null,{
+      fchdir:{arguments:['i32'],return:'i32'},
       getattrlist:{arguments:['pointer','pointer','pointer','u64','u32'],return:'i32'},
       renameatx_np:{arguments:['i32','pointer','i32','pointer','u32'],return:'i32'},
     });
@@ -43,6 +46,22 @@ export function assertProtectedVolume(files:readonly string[]) {
   }
 }
 export interface DirectoryIdentity {directory:string; id:string}
+export function stageImage(parent:string,ancestor:DirectoryIdentity,workspace:DirectoryIdentity|undefined,value:string|null,mode:number) {
+  const within = workspace && path.relative(workspace.directory,ancestor.directory);
+  const anchor = workspace && within !== undefined && within !== '..' && !within.startsWith('..'+path.sep) ? workspace : ancestor;
+  const components = (directory:string) => path.relative(anchor.directory,directory).split(path.sep).filter(Boolean);
+  const fd = openSync(anchor.directory,constants.O_RDONLY|constants.O_DIRECTORY|constants.O_NOFOLLOW);
+  try {
+    const stat = fstatSync(fd,{bigint:true});
+    if (anchor.id !== [stat.dev,stat.ino,stat.birthtimeNs].join(':')) throw new Error('Protected directory changed');
+    const options = {parts:components(parent),ancestorIndex:components(ancestor.directory).length,
+      ancestorId:ancestor.id,mode,hasImage:value !== null};
+    const child = spawnSync(process.execPath,[fileURLToPath(new URL('./stage-image.js',import.meta.url)),JSON.stringify(options)],
+      {stdio:['pipe','pipe','pipe',fd],input:value ?? '',encoding:'utf8'});
+    if (child.status !== 0) throw new Error('Protected staging failed');
+    return JSON.parse(child.stdout) as {parentId:string;directory:string;directoryId:string;imageId:string|null};
+  } finally { closeSync(fd); }
+}
 export function protectedRename(from:string,to:string,exchange:boolean,anchor:DirectoryIdentity) {
   const relative = (file:string) => {
     const rel = path.relative(anchor.directory,file);

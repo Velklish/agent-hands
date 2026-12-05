@@ -26,12 +26,23 @@ export interface TargetChange {
     readonly observed?: readonly (string | null)[];
     readonly physical?: PhysicalImages;
 }
+type Image = string | null | {
+    sha256: string;
+};
+interface JournalTarget extends Omit<TargetChange, 'before' | 'after' | 'observed'> {
+    readonly before: Image;
+    readonly after: Image;
+    readonly observed?: readonly Image[];
+}
+export declare const digest: (value: string | null) => {
+    sha256: string;
+} | null;
 export interface Journal {
     readonly version: 1 | 2;
     readonly rootId?: string;
     readonly recoveryDecision?: 'rollback';
     readonly phase: 'staging' | 'pending' | 'committed' | 'aborted' | 'reconciling';
-    readonly targets: readonly TargetChange[];
+    readonly targets: readonly JournalTarget[];
 }
 export declare const journalLimit: number;
 export declare class UnsafeHookPathError extends Error {
@@ -44,10 +55,20 @@ export declare function readHookImage(file: string): {
     bytes: string | null;
     id: Identity;
 };
-export declare function checkSnapshots(targets: readonly TargetChange[], direction: 'before' | 'after', terminal?: boolean): void;
+export declare function checkSnapshots(targets: readonly JournalTarget[], direction: 'before' | 'after', terminal?: boolean): void;
+export declare function upgradeLegacyTargets(rows: readonly JournalTarget[], rollback: boolean, workspace: DirectoryIdentity): {
+    file: string;
+    before: {
+        sha256: string;
+    } | null;
+    after: {
+        sha256: string;
+    } | null;
+    physical: PhysicalImages;
+}[];
 export declare function checkJournalTemporaries(journal: Journal, terminal?: boolean): void;
 export declare function cleanJournalTemporaries(journal: Journal): void;
-export declare function checkLatest(targets: readonly TargetChange[]): void;
+export declare function checkLatest(targets: readonly JournalTarget[]): void;
 export declare function applyTargets(journal: Journal, checkpoint?: () => void, workspace?: DirectoryIdentity): void;
 export declare function finishReconciliation(journal: Journal, checkpoint?: () => void, workspace?: DirectoryIdentity): void;
 export declare function rollbackTargets(journal: Journal, checkpoint?: () => void, workspace?: DirectoryIdentity): void;

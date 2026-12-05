@@ -209,3 +209,100 @@ test('exclusive creation keeps the occupied name and the prepared file',t=>{
   assert.equal(read(prepared),row.after);
   assert.equal(read(document),'editor');
 });
+
+test('orphan reconciliation requires the physical root recorded by the surviving pointer',async t=>{
+  const parent=fs.realpathSync(scratch(t)),root=path.join(parent,'project');
+  fs.mkdirSync(root);
+  const input=selection(root);
+  interruptUpdate(input);
+  const pointer=path.join(root,'.agent-hands/hooks/pending');
+  const original=JSON.parse(read(pointer)), stat=fs.statSync(root,{bigint:true});
+  assert.equal(original.rootId,[stat.dev,stat.ino,stat.birthtimeNs].join(':'));
+  fs.unlinkSync(marker(root));
+  const {inspectWorkspaceHookOperation}=await import('agent-hands');
+  const scope={root,targets:['codex']};
+  const {operationId,evidence}=inspectWorkspaceHookOperation({...scope,evidence:true}).reconciliation;
+  const previous=path.join(parent,'previous');
+  fs.renameSync(root,previous);
+  fs.mkdirSync(root);
+  for (const name of fs.readdirSync(previous)) fs.renameSync(path.join(previous,name),path.join(root,name));
+  const files=[pointer,path.join(root,'.codex/hooks.json'),path.join(root,'.agent-hands/hooks/codex/ownership.json')];
+  const before=files.map(read);
+  const reconcile={operationId,evidence,documents:[{target:'codex',action:'accept'}],participantSha256:'0'.repeat(64)};
+  await assert.rejects(async()=>recoverWorkspaceHooks({...scope,reconcile},{...peer,async verifyReconciliation(){assert.fail();}}),
+    {message:'Protected workspace changed'});
+  assert.deepEqual(files.map(read),before);
+  assert.equal(fs.existsSync(marker(root)),false);
+});
+
+test('staging rejects an unconfirmed directory component before creating a reserve',async t=>{
+  const root=fs.realpathSync(scratch(t)),expected=path.join(root,'expected'),other=path.join(root,'other');
+  fs.mkdirSync(expected); fs.mkdirSync(other);
+  // Check the installed writer as well as a rejected component. The guard stops
+  // a pathname-based staging attempt before the fixture can write any image.
+  const result=child(`
+    import fs from 'node:fs'; import path from 'node:path'; import {syncBuiltinESMExports} from 'node:module';
+    const original=fs.mkdtempSync;
+    fs.mkdtempSync=(prefix,...args)=>{
+      if (path.isAbsolute(prefix) && path.basename(prefix)==='.layout-') throw Error('unanchored reserve');
+      return original(prefix,...args);
+    };
+    syncBuiltinESMExports();
+    const {applyWorkspaceHooks}=await import('agent-hands');
+    applyWorkspaceHooks(JSON.parse(process.argv[1]));
+  `,JSON.stringify(selection(root)));
+  assert.equal(result.status,0,result.stderr);
+  const {stageImage}=await import('../../dist/hooks/protected-rename.js');
+  const {fileIdentity}=await import('../../dist/hooks/hook-journal.js');
+  const anchor={directory:root,id:fileIdentity(root)},ancestor={directory:expected,id:fileIdentity(expected)};
+  fs.renameSync(expected,path.join(root,'saved'));
+  fs.symlinkSync(other,expected);
+  assert.throws(()=>stageImage(path.join(expected,'missing'),ancestor,anchor,'fixture bytes',0o600),{message:'Protected staging failed'});
+  assert.deepEqual(fs.readdirSync(other),[]);
+  assert.deepEqual(fs.readdirSync(path.join(root,'saved')),[]);
+});
+
+test('a confirmed large external registry can roll back after the participant refuses',async t=>{
+  const root=fs.realpathSync(scratch(t)),file=path.join(root,'registry');
+  const scope={root,directory:path.join(root,'op'),pointers:[path.join(root,'pointer')],targets:[file]};
+  const before='a'.repeat(1536*1024),after=before+' normalized';
+  fs.writeFileSync(file,before);
+  const {commitWithParticipant}=await import('../../dist/hooks/hook-operation.js');
+  const decisions=[];
+  let operationId;
+  await assert.rejects(commitWithParticipant(scope,[{file,before,after:before}],[{
+    files:[file],retain:[file],run(){fs.writeFileSync(file,after);return 0;},
+    verify(previous,next,exit){return exit===0 && previous[0]===before && next[0]===after;}
+  }],{id:'large-registry',async stage(id){operationId=id;},async beforeCommit(){
+    const saved=JSON.parse(read(path.join(scope.directory,'pending.json'))).journal.targets[0];
+    assert.match(saved.observed[0].sha256,/^[a-f0-9]{64}$/);
+    assert.deepEqual(saved.after,saved.observed[0]);
+    throw Error('participant refused');
+  },async finish(id,decision){decisions.push([id,decision]);}}),{message:'participant refused'});
+  assert.deepEqual(decisions,[[operationId,'rollback']]);
+  assert.equal(read(file),before);
+  assert.equal(fs.existsSync(scope.pointers[0]),false);
+});
+
+test('the candidate completes a full-size v1 journal with the original operation and participant',async t=>{
+  const root=fs.realpathSync(scratch(t)),file=path.join(root,'native'),pointer=path.join(root,'pointer');
+  const scope={root,directory:path.join(root,'op'),pointers:[pointer],targets:[file]};
+  fs.mkdirSync(scope.directory,{mode:0o700});
+  const journal=path.join(scope.directory,'pending.json');
+  const id='abcdabcd-abcd-abcd-abcd-abcdabcdabcd',participant='released';
+  const reference=JSON.stringify({id,journal,pointers:[pointer],targets:[file],participant});
+  const row={file,before:'',after:'current'};
+  const envelope={reference,participant,journal:{version:1,phase:'pending',targets:[row]}};
+  row.before='x'.repeat(4*1024*1024-Buffer.byteLength(JSON.stringify(envelope)));
+  fs.writeFileSync(file,row.after);
+  fs.writeFileSync(pointer,reference);
+  fs.writeFileSync(journal,JSON.stringify(envelope));
+  assert.equal(fs.statSync(journal).size,4194304);
+  const {recoverWithParticipant}=await import('../../dist/hooks/hook-operation.js');
+  const decisions=[];
+  await recoverWithParticipant(scope,{id:participant,async stage(){assert.fail();},async finish(op,decision){decisions.push([op,decision]);}});
+  assert.deepEqual(decisions,[[id,'rollback']]);
+  assert.equal(read(file),row.before);
+  assert.equal(fs.existsSync(pointer),false);
+  assert.equal(fs.existsSync(journal),false);
+});
