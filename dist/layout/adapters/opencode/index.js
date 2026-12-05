@@ -1,4 +1,4 @@
-import { descriptor } from './descriptor.js';
+import { agentResetPath, descriptor } from './descriptor.js';
 import { readOnlyAgent, yamlValue } from '../../subagents.js';
 import { reportMcpIssues } from '../../adapter.js';
 import { object, serverHash } from '../../mcp.js';
@@ -28,7 +28,7 @@ export const adapter = {
     renderAgent: transpileOpencode,
     agentResets(names) {
         const entry = { disabled: true };
-        return { path: '.opencode/opencode.json', key: 'agents', entry, servers: Object.fromEntries(names.map(name => [name, entry])) };
+        return { path: agentResetPath, key: 'agents', entry, servers: Object.fromEntries(names.map(name => [name, entry])) };
     },
     renderMcp(servers, context) {
         const usable = Object.fromEntries(Object.entries(servers).filter(([name, definition]) => {

@@ -1,4 +1,5 @@
 import type { WorkspaceHookStateScope } from './options.js';
+export declare const hookStateDirectories: readonly [".agent-hands/hooks", ".agents/agent-hands/hooks"];
 export declare function physicalDirectory(root: string, directory: string): boolean;
 export declare function hookStatePaths({ root, stateLocation }: WorkspaceHookStateScope): {
     base: string;

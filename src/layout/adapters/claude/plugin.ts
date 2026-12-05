@@ -6,6 +6,7 @@ import { snapshot, type TargetChange } from '../../../hooks/hook-journal.js';
 import type { ExternalHookChange } from '../../../hooks/hook-operation.js';
 import type { WorkspaceRegistration, WorkspaceRegistrationPlan, WorkspaceRegistrationInspection, WorkspaceRegistrationStatus } from '../../../hooks/options.js';
 import { inspectRegistration, registrationEvidence, registrationPostcondition, registrationUnchanged, type RegistrationRequest } from './registration.js';
+import { projectSettingsPath } from './descriptor.js';
 
 const validName = (name: unknown): name is string => typeof name === 'string' && /^[a-z0-9][a-z0-9-]*$/.test(name) && !Object.hasOwn(Object.prototype,name);
 const validVersion = (version: unknown): version is string => typeof version === 'string' && /^\d+\.\d+\.\d+(?:[-+][A-Za-z0-9.-]+)?$/.test(version);
@@ -32,7 +33,7 @@ export function registrationPath(local:string) {
 }
 export function registrationFiles(root:string,home:string,local:string) {
   const profile = path.join(realpathSync(home),'.claude');
-  return [path.join(profile,'plugins/known_marketplaces.json'),path.join(profile,'plugins/installed_plugins.json'),path.join(root,'.claude/settings.local.json'),path.join(profile,'settings.json'),registrationPath(local)];
+  return [path.join(profile,'plugins/known_marketplaces.json'),path.join(profile,'plugins/installed_plugins.json'),path.join(root,projectSettingsPath),path.join(profile,'settings.json'),registrationPath(local)];
 }
 export function inspectProjectRegistration(input:WorkspaceRegistrationInspection,local:string):WorkspaceRegistrationStatus {
   const {root,accountHome,marketplace,plugin,expectedVersion,expectedFingerprint} = input;

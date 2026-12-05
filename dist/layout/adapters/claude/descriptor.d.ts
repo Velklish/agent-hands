@@ -1,3 +1,4 @@
+export declare const projectSettingsPath = ".claude/settings.local.json";
 export declare const descriptor: {
     target: "claude";
     skillsDir: string;

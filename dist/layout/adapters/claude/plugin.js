@@ -4,6 +4,7 @@ import { spawnSync } from 'node:child_process';
 import { sha256 } from '../../fs.js';
 import { snapshot } from '../../../hooks/hook-journal.js';
 import { inspectRegistration, registrationEvidence, registrationPostcondition, registrationUnchanged } from './registration.js';
+import { projectSettingsPath } from './descriptor.js';
 const validName = (name) => typeof name === 'string' && /^[a-z0-9][a-z0-9-]*$/.test(name) && !Object.hasOwn(Object.prototype, name);
 const validVersion = (version) => typeof version === 'string' && /^\d+\.\d+\.\d+(?:[-+][A-Za-z0-9.-]+)?$/.test(version);
 const validFingerprint = (fingerprint) => typeof fingerprint === 'string' && /^[a-f0-9]{64}$/.test(fingerprint);
@@ -34,7 +35,7 @@ export function registrationPath(local) {
 }
 export function registrationFiles(root, home, local) {
     const profile = path.join(realpathSync(home), '.claude');
-    return [path.join(profile, 'plugins/known_marketplaces.json'), path.join(profile, 'plugins/installed_plugins.json'), path.join(root, '.claude/settings.local.json'), path.join(profile, 'settings.json'), registrationPath(local)];
+    return [path.join(profile, 'plugins/known_marketplaces.json'), path.join(profile, 'plugins/installed_plugins.json'), path.join(root, projectSettingsPath), path.join(profile, 'settings.json'), registrationPath(local)];
 }
 export function inspectProjectRegistration(input, local) {
     const { root, accountHome, marketplace, plugin, expectedVersion, expectedFingerprint } = input;

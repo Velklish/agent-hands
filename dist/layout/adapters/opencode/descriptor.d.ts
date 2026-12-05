@@ -1,3 +1,4 @@
+export declare const agentResetPath = ".opencode/opencode.json";
 export declare const descriptor: {
     target: "opencode";
     skillsDir: string;

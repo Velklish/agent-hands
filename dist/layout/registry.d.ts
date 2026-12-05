@@ -1,5 +1,8 @@
 import type { HookFormat } from '../hooks/format.js';
 import type { LayoutAdapterDescriptor, LayoutAdapterRegistration, LayoutAdapterRegistry, LayoutAdapterRenderer, LayoutTarget } from './adapter.js';
+export declare const rulesDir: (target: string) => string;
+export declare function pathsOverlap(left: string, right: string): boolean;
+export declare function assertResetOutput(registry: LayoutAdapterRegistry<string>, target: string, rel: string): void;
 export declare function isLayoutPath(value: unknown): value is string;
 export declare function createLayoutAdapterRegistry<T extends string = never>(adapters?: readonly LayoutAdapterRegistration<T>[]): LayoutAdapterRegistry<LayoutTarget | T>;
 export declare const layoutAdapterRegistry: LayoutAdapterRegistry;

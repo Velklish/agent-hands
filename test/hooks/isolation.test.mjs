@@ -75,3 +75,31 @@ for (const [target,document] of Object.entries(paths)) test(`${target}: hook CLI
   const program = `import {planWorkspaceHooks} from 'agent-hands';planWorkspaceHooks(${JSON.stringify({root,target,enabled:true,hooks:[hook]})});`;
   assert.throws(() => execFileSync(process.execPath,['--input-type=module','-e',program],{cwd:dir,stdio:'pipe'}),/ERR_MODULE_NOT_FOUND/);
 });
+
+test('Claude hook capabilities require every method for planning, inspection and recovery', t => {
+  const dir = fs.mkdtempSync(path.resolve('node_modules/.agent-hands-hooks-'));
+  t.after(() => fs.rmSync(dir,{recursive:true,force:true}));
+  const pkg = path.join(dir,'node_modules/agent-hands');
+  fs.mkdirSync(pkg,{recursive:true});
+  fs.copyFileSync('package.json',path.join(pkg,'package.json'));
+  fs.cpSync('dist',path.join(pkg,'dist'),{recursive:true});
+  const script = put(dir,'verify-capabilities.mjs',`
+    import assert from 'node:assert/strict';
+    import {readdirSync} from 'node:fs';
+    import {planWorkspaceHooks, applyWorkspaceHooks, inspectWorkspaceHookOwnership, recoverWorkspaceHooks} from 'agent-hands';
+    import {hooks} from './node_modules/agent-hands/dist/layout/adapters/claude/hooks.js';
+    const input = {root:process.cwd(),target:'claude',enabled:true,hooks:[]};
+    const before = readdirSync(input.root,{recursive:true}).sort();
+    const operations = [planWorkspaceHooks,applyWorkspaceHooks,inspectWorkspaceHookOwnership,recoverWorkspaceHooks];
+    for (const method of ['registrationPath','registrationFiles','inspectProjectRegistration','verifyRegistrationReceipt','plugin','preferences','preferencePath']) {
+      const original = hooks[method];
+      delete hooks[method];
+      for (const operation of operations) {
+        assert.throws(() => operation(input),{name:'TypeError',message:'Hook format does not match descriptor: claude'},method);
+      }
+      hooks[method] = original;
+    }
+    assert.deepEqual(readdirSync(input.root,{recursive:true}).sort(),before);
+  `);
+  execFileSync(process.execPath,[script],{cwd:dir,stdio:'pipe'});
+});

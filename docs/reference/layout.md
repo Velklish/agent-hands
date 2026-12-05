@@ -43,8 +43,13 @@ targets remain available in the extended registry. Local registrations cover lay
 
 `load()` supplies the agent and MCP renderers and, when declared, the inherited agent reset renderer.
 `renderMcp` returns the advertised config path and supplies a per-key document for key merging.
+The plan keeps its own copy of the renderer's output and ownership data. A renderer may reuse
+its working objects for another plan.
 Duplicate and reserved IDs, including `shared-mcp`, are refused with `TypeError`. Planning also refuses
 unknown targets, unsupported requested capabilities or a renderer that disagrees with its descriptor.
+Local output paths must be disjoint from other targets' claimed paths, including native workspace
+hook files and state. The registry checks equal, ancestor and descendant paths without regard
+to case. Planning refuses resource files that collide with the selected MCP or reset document.
 If the selected implementation is missing, planning reports the module loading error. The caller can
 still list descriptors and decode receipts without that implementation.
 
@@ -153,8 +158,9 @@ delivery. Files and ownership records from other targets are not part of that op
 per-key paths belonging to another target. The Claude descriptor accepts the historical `.mcp.json`
 path. Codex owns its whole configuration file. A receipt with a target can contain `agentResets`
 only if its descriptor declares that capability. The JSON fields are unchanged. For an older
-receipt without a target, the reader still accepts known per-key paths. Applying it checks the
-paths being written or pruned against the selected adapter.
+receipt without a target, the reader still accepts known per-key paths. Applying a receipt checks
+its file and per-key paths against the selected adapter before staging or publishing ownership,
+including paths that the selected scope would retain.
 
 On POSIX systems copied resources mirror the source's executable status. A change of executable
 status counts as an update even when the bytes are unchanged. If a permission change fails,

@@ -3,6 +3,7 @@
 ## Unreleased
 
 - Discover layout and command hook capabilities through one adapter registry. Register local renderers for the layout API and read existing receipts through metadata alone.
+- Refuse overlapping adapter outputs and incompatible retained ownership before writing. Keep each plan's rendered output independent and verify complete command hook capabilities.
 
 ## 0.3.0
 

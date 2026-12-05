@@ -5,7 +5,7 @@ import path from 'node:path';
 import {execFileSync, spawnSync} from 'node:child_process';
 import {parse} from 'acorn';
 import {scratch,put,input} from './fixtures.mjs';
-import {applyLayout,planLayout} from 'agent-hands';
+import {applyLayout,createLayoutAdapterRegistry,planLayout,readLayoutState} from 'agent-hands';
 
 const targets = ['claude','cursor','codex','opencode'];
 const nativeOutput = {
@@ -281,4 +281,174 @@ test('a local adapter plans, applies and reads receipts with every built-in impl
     assert.deepEqual(prune.removed.sort(), ['.fixture/agents/probe.md',path].sort());
   `);
   execFileSync(process.execPath,[script],{cwd:dir,stdio:'pipe'});
+});
+
+function workspaceFixture(t) {
+  const root = fs.mkdtempSync(path.resolve('node_modules/.agent-hands-layout-'));
+  t.after(() => fs.rmSync(root,{recursive:true,force:true}));
+  return root;
+}
+
+const localDescriptor = {
+  target:'fixture', skillsDir:'.fixture/skills', agentsDir:'.fixture/agents', ext:'md', configPath:'.fixture/mcp.json',
+  mcpMerge:true, preservesServerSettings:false, reportsInvalidTimeout:false, acceptsMcpReference:false, agentResets:false,
+};
+function localRegistration(overrides = {}) {
+  const descriptor = {...localDescriptor,...overrides};
+  return {descriptor, load:() => ({
+    renderAgent: agent => agent.prompt,
+    renderMcp(servers) {
+      const file = {path:descriptor.configPath,content:JSON.stringify({servers})};
+      return {file,document:{path:file.path,key:'servers',servers},empty:!Object.keys(servers).length};
+    },
+  })};
+}
+
+test('overlapping local output claims are refused while built-in files and receipts are preserved', async t => {
+  const dir = workspaceFixture(t), root = path.join(dir,'workspace'), skill = path.join(dir,'source/fixture');
+  fs.mkdirSync(root);
+  put(skill,'SKILL.md','---\nname: fixture\ndescription: Check ownership\n---\nOriginal skill.\n');
+  const {state} = await applyLayout(planLayout(input(root,'cursor',{skills:[{name:'fixture',dirAbs:skill}]})));
+  const {target: _, ...legacy} = state;
+  const receipt = put(dir,'cursor-state.json',JSON.stringify(legacy));
+  const saved = fs.readFileSync(receipt);
+  assert.deepEqual(readLayoutState(legacy).files,state.files);
+  const before = snapshot(root);
+  for (const claims of [
+    {skillsDir:'.cursor/skills'}, {agentsDir:'.CURSOR/Skills/extra'}, {configPath:'.cursor'},
+    {agentsDir:'.agents/rules'}, {configPath:'.mcp.json'}, {skillsDir:'.codex/hooks.json/deeper'},
+    {configPath:'.opencode/opencode.json'}, {configPath:'.claude/settings.local.json'},
+    {configPath:'.agent-hands/hooks/cursor/ownership.json'},
+  ]) {
+    assert.throws(() => createLayoutAdapterRegistry([localRegistration(claims)]), /Overlapping layout output/);
+  }
+  assert.throws(() => createLayoutAdapterRegistry([localRegistration(),localRegistration({target:'second'})]), /Overlapping layout output/);
+  assert.deepEqual(snapshot(root),before);
+  assert.deepEqual(fs.readFileSync(receipt),saved);
+});
+
+test('scoped apply refuses incompatible targetless ownership before staging or publishing', async t => {
+  const root = workspaceFixture(t);
+  const hash = 'a'.repeat(64);
+  const cursorPath = '.cursor/mcp.json';
+  const receipts = [
+    ['resources', {files:{},serverKeys:{'.mcp.json':{tool:hash}},createdMcp:['.mcp.json']}, /Invalid MCP state path/],
+    ['mcp', {files:{'.claude/skills/fixture/SKILL.md':hash}}, /Invalid ownership path/],
+  ];
+  for (const [scope,receipt,reason] of receipts) {
+    const plan = planLayout(input(root,'cursor',{scope,
+      ...(scope === 'mcp' ? {servers:[{name:'tool',definition:{command:'node'}}]}
+        : {subagents:[{name:'fixture',description:'Agent',prompt:'Fixture'}]})}));
+    const file = put(root,'receipt.json',JSON.stringify(receipt));
+    const before = snapshot(root);
+    for (const options of [{stage:() => assert.fail('Unexpected staging')},{publishOwnership:() => assert.fail('Unexpected publication')}]) {
+      await assert.rejects(applyLayout(plan,readLayoutState(JSON.parse(fs.readFileSync(file,'utf8'))),options),reason);
+      assert.deepEqual(snapshot(root),before);
+    }
+  }
+  const plan = planLayout(input(root,'cursor',{scope:'resources'}));
+  const good = readLayoutState({files:{},serverKeys:{[cursorPath]:{tool:hash}},createdMcp:[cursorPath]});
+  const result = await applyLayout(plan,good);
+  assert.deepEqual(readLayoutState(result.state),{...good,target:'cursor'});
+});
+
+test('planning refuses file and parent collisions between resources and the MCP path', t => {
+  const root = workspaceFixture(t);
+  const subagents = [{name:'fixture',description:'Agent',prompt:'Fixture'}];
+  for (const configPath of ['.fixture/agents/fixture.md','.fixture/agents/FIXTURE.MD',
+      '.fixture/agents','.fixture/agents/fixture.md/nested.json']) {
+    const registry = createLayoutAdapterRegistry([localRegistration({configPath})]);
+    for (const scope of ['all','resources']) {
+      assert.throws(() => planLayout(input(root,'fixture',{scope,subagents}),registry), {name:'TypeError'});
+    }
+  }
+  assert.deepEqual(snapshot(root),{});
+});
+
+test('plans keep separate MCP bytes and key ownership when a renderer reuses objects', async t => {
+  const dir = workspaceFixture(t);
+  for (const mode of ['merge','replace']) {
+    const first = path.join(dir,mode+'-first'), second = path.join(dir,mode+'-second');
+    fs.mkdirSync(first);
+    fs.mkdirSync(second);
+    const pathInRoot = localDescriptor.configPath;
+    const file = {path:pathInRoot,content:Buffer.alloc(64,0x20),executable:false};
+    const document = {path:pathInRoot,key:'servers',servers:{tool:{command:''}}};
+    const registry = createLayoutAdapterRegistry([{descriptor:localDescriptor,load:() => ({
+      renderAgent: agent => agent.prompt,
+      renderMcp(servers) {
+        document.servers.tool.command = servers.tool.command;
+        file.content.write(JSON.stringify({servers:document.servers}));
+        return {file,document,empty:false};
+      },
+    })}]);
+    const planFor = (root,command) => planLayout(input(root,'fixture',{mcp:{mode},servers:[{name:'tool',definition:{command}}]}),registry);
+    const left = planFor(first,'one'), right = planFor(second,'two');
+    for (const [root,plan,command] of [[second,right,'two'],[first,left,'one']]) {
+      const preview = JSON.parse(Buffer.from(plan.files[0].content).toString('utf8'));
+      assert.deepEqual(preview,{servers:{tool:{command}}});
+      const {state} = await applyLayout(plan);
+      assert.deepEqual(JSON.parse(fs.readFileSync(path.join(root,pathInRoot),'utf8')),preview);
+      if (mode === 'merge') assert.deepEqual(state.serverKeys[pathInRoot],plan.mcpFingerprints.current);
+    }
+  }
+});
+
+test('descriptor snapshots keep validated prototype fields and discard unrelated fields', t => {
+  const root = workspaceFixture(t);
+  let reads = 0;
+  let target = 'fixture';
+  class Descriptor {
+    get target() { reads++; return target; }
+    get skillsDir() { return '.fixture/skills'; }
+  }
+  const descriptor = Object.assign(new Descriptor(),Object.fromEntries(
+    Object.entries(localDescriptor).filter(([field]) => !['target','skillsDir'].includes(field))),{unrelated:'ignored'});
+  const registry = createLayoutAdapterRegistry([{...localRegistration(),descriptor}]);
+  target = 'changed';
+  const saved = registry.get('fixture');
+  assert.deepEqual(saved,localDescriptor);
+  assert.equal(reads,1);
+  assert.ok(Object.isFrozen(saved));
+  assert.deepEqual(planLayout(input(root,'fixture'),registry).files,[]);
+});
+
+test('local reset documents stay independent and cannot claim another adapter output', async t => {
+  const dir = workspaceFixture(t);
+  const first = path.join(dir,'first'), second = path.join(dir,'second');
+  fs.mkdirSync(first);
+  fs.mkdirSync(second);
+  const descriptor = {...localDescriptor,agentResets:true};
+  const resetPath = '.fixture/reset.json';
+  const reset = {path:resetPath,key:'agents',entry:{disabled:true},servers:{}};
+  const registry = createLayoutAdapterRegistry([{descriptor,load:() => ({
+    ...localRegistration().load(),
+    agentResets(names) {
+      reset.servers = Object.fromEntries(names.map(name => [name,reset.entry]));
+      return reset;
+    },
+  })}]);
+  const selection = (root,name) => input(root,'fixture',{mcp:{resetInheritedAgents:true},
+    subagents:[{name,description:'Agent',prompt:'Fixture'}]});
+  const left = planLayout(selection(first,'one'),registry);
+  const right = planLayout(selection(second,'two'),registry);
+  for (const other of ['.opencode/opencode.json','.cursor/hooks.json','.cursor/mcp.json',descriptor.configPath]) {
+    reset.path = other;
+    assert.throws(() => planLayout(selection(second,'fixture'),registry), /Overlapping layout output|Output collision/);
+  }
+  assert.deepEqual(snapshot(first),{});
+  assert.deepEqual(snapshot(second),{});
+  const applied = [];
+  for (const [root,plan,name] of [[second,right,'two'],[first,left,'one']]) {
+    const result = await applyLayout(plan);
+    applied.push(result.state);
+    assert.deepEqual(result.state.agentResets,[name]);
+    assert.deepEqual(JSON.parse(fs.readFileSync(path.join(root,resetPath),'utf8')),{agents:{[name]:{disabled:true}}});
+  }
+
+  reset.path = '.opencode/opencode.json';
+  const prune = planLayout(input(first,'fixture'),registry);
+  const before = snapshot(first);
+  await assert.rejects(applyLayout(prune,applied[1]), /Overlapping layout output/);
+  assert.deepEqual(snapshot(first),before);
 });
