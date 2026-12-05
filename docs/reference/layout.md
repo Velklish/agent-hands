@@ -68,23 +68,26 @@ flat document when removing verified keys is what empties it; `removeEmpty: 'kee
 OpenCode's `resetInheritedAgents` is an explicit option for project agent resets in its nested
 document; foreign resets are not adopted. Root MCP keys and inherited resets have separate ownership.
 
-OpenCode `2.0.20` reads the project file `opencode.json`. Owned servers live under `mcp.servers`,
-not directly under `mcp`. A local server is `type: "local"` with a command array and an optional
-`environment` map. A remote server is `type: "remote"` with a URL and optional string headers.
-`type: "sse"` is not a project transport. A positive `tool_timeout_sec` with at most three decimal
-places becomes `timeout.execution` in milliseconds; the client aborts a tool call when that limit
-is exceeded. A missing timeout is omitted. A timeout that is not a positive finite number, or that
-cannot be represented as whole milliseconds, is omitted and reported. The same receipt still
-matches a previously stored server that had no timeout. Merging a project file keeps unrelated
-keys, including a foreign server, a foreign `mcp.timeout`, and other top-level fields. A document
-that is not JSON, or whose server map is not an object, is refused and left unchanged.
+The OpenCode project file is `opencode.json`. Owned servers live under `mcp.servers`, not directly
+under `mcp`. A local server is `type: "local"` with a command array and an optional `environment`
+map. A remote server is `type: "remote"` with a URL and optional string headers. `type: "sse"` is
+not a project transport. A positive `tool_timeout_sec` with at most three decimal places becomes
+`timeout.execution` in whole milliseconds. A missing timeout is omitted. A timeout that is not a
+positive finite number, or that cannot be represented as whole milliseconds, is omitted and
+reported. The same receipt still matches a previously stored server that had no timeout. Merging a
+project file keeps unrelated keys, including a foreign server, a foreign `mcp.timeout`, and other
+top-level fields. A document that is not JSON, or whose server map is not an object, is refused
+and left unchanged.
 
-The project definition has no `oauth` field. Passing one is refused before a file is written,
-including when compatibility is `report`. Leaving the field out does not disable OAuth: on
-OpenCode `2.0.20` a remote server without `oauth: false` starts login. This package does not write
-the process entries `OPENCODE_CONFIG` and `OPENCODE_CONFIG_CONTENT`. Those are separate from
-`opencode.json`. A launcher that shares one local server across the project file and those process
-entries keeps the same command and distinguishes the three inputs by where the document was read.
+The pinned OpenCode schema names `mcp.servers`, a positive `timeout.execution`, and `oauth: false`
+on a remote server. The project definition has no `oauth` field. Passing one is refused before a
+file is written, including when compatibility is `report`. Omitting the field is not a request to
+disable OAuth. This package does not write the process entries `OPENCODE_CONFIG` and
+`OPENCODE_CONFIG_CONTENT`. Those are separate from `opencode.json`. A launcher that shares one
+local server across the project file and those process entries keeps the same command and
+distinguishes the three inputs by where the document was read. The tagged source archive does
+not include a client binary, so this package does not demonstrate loading, discovery, a tool
+call, timeout enforcement, or OAuth.
 
 For ownership migration, `plan.mcpFingerprints` exposes native key hashes, not native records.
 Compute legacy fingerprints from the previous source definitions, never by modifying the
