@@ -133,12 +133,8 @@ for (const phase of ['document','beforeCommit','committed']) test('Codex recover
     import {syncBuiltinESMExports} from 'node:module';
     import {prepareWorkspaceHooks,applyPreparedWorkspaceHooks} from 'agent-hands';
     const [input,phase,document,checkpoint] = process.argv.slice(1);
-    const rename = fs.renameSync;
-    fs.renameSync = (from,to) => {
-      rename(from,to);
-      if (phase === 'document' && to === document) process.exit(71);
-    };
-    syncBuiltinESMExports();
+    const {observePublication} = await import('./test/hooks/observe-publication.mjs');
+    observePublication({after(from,to) { if (phase === 'document' && to === document) process.exit(71); }});
     await applyPreparedWorkspaceHooks(prepareWorkspaceHooks(JSON.parse(input)),{
       id:'verify', async stage(id){ fs.writeFileSync(checkpoint,id); },
       async beforeCommit(){ if (phase === 'beforeCommit') process.exit(72); },
@@ -249,9 +245,8 @@ test('v2 recovery resumes after publishing a restored receipt and before restori
     import fs from 'node:fs';
     import {syncBuiltinESMExports} from 'node:module';
     import {recoverWorkspaceHooks} from 'agent-hands';
-    const rename = fs.renameSync;
-    fs.renameSync = (from,to)=>{rename(from,to); if(to === process.argv[2]) process.exit(74);};
-    syncBuiltinESMExports();
+    const {observePublication} = await import('./test/hooks/observe-publication.mjs');
+    observePublication({after(from,to) { if(to === process.argv[2]) process.exit(74); }});
     await recoverWorkspaceHooks(JSON.parse(process.argv[1]),{id:'verify',async stage(){},async finish(){}});
   `,JSON.stringify(scope),receipt);
   assert.equal(rollback.status,74,rollback.stderr);

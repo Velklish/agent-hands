@@ -63,7 +63,7 @@ function locations(input: WorkspaceHookScope) {
   const native = format(target);
   const document = path.join(base,native.path);
   const state = path.join(local,target,'ownership.json');
-  return {base,local,native,target,document,state,scope:{...hookStateScope(local),targets:[document,state],checkLocation}};
+  return {base,local,native,target,document,state,scope:{...hookStateScope(local),root:base,targets:[document,state],checkLocation}};
 }
 function hookEntries(native: HookFormat, wanted: Pick<WorkspaceHookInput,'enabled'|'hooks'>) {
   if (typeof wanted.enabled !== 'boolean' || !Array.isArray(wanted.hooks)) throw new TypeError('Expected enabled flag and hook list');

@@ -42,7 +42,7 @@ If writing or renaming the ownership record fails, `apply` rolls back file chang
 
 ## Manage workspace hooks
 
-From a fresh consuming project, run the [bundled example](examples/hooks.mjs). It creates a sample workspace and a single configuration for Codex and Cursor.
+Hook transactions require macOS arm64, built-in Node FFI and a volume that supports Darwin atomic exchange and exclusive rename. Read-only hook operations run independently. From a fresh consuming project, run the [bundled example](examples/hooks.mjs). It creates a sample workspace and a single configuration for Codex and Cursor.
 
 ```sh
 node node_modules/agent-hands/examples/hooks.mjs

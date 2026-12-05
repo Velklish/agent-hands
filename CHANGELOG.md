@@ -3,7 +3,7 @@
 ## Unreleased
 
 - Added `verifyWorkspaceHookOwnership` to verify command-hook receipts and compare desired callbacks. An equivalent Codex plan preserves native JSON escapes, callback order and receipt bytes.
-- Prepared hook transactions detect same-path replacements of a document or receipt. New v2 journals guard recovery with physical file identities and preserve concurrent files on a staging refusal. Historical v1 journals remain readable. Finish open v2 operations before downgrading to v0.3.0.
+- Prepared hook transactions detect same-path replacements of a document or receipt. New v2 journals pin the workspace root and reserve space for recovery checkpoints. On a qualified macOS arm64 volume, protected rename preserves the displaced inode on replacement or deletion. A publication conflict retains both versions. Other platforms refuse hook transactions before writing. Historical v1 journals remain readable. Finish open v2 operations before downgrading to v0.3.0.
 
 ## 0.3.0
 

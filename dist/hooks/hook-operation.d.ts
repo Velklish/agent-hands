@@ -1,6 +1,7 @@
 import { type TargetChange } from './hook-journal.js';
 export interface OperationScope {
     readonly directory: string;
+    readonly root?: string;
     readonly pointers: readonly string[];
     readonly targets: readonly string[];
     readonly checkDirectories?: () => void;

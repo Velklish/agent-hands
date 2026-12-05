@@ -88,8 +88,9 @@ for(const suffix of ['dist/index.js','dist/layout/adapters/cursor/index.js','dis
   batch.selections[0].hooks[0].command = 'echo example-private-value';
   write(hookConfig,JSON.stringify(batch));
   write(path.join(project,'single.json'),JSON.stringify({root:batch.root,stateLocation:batch.stateLocation,...batch.selections[0]}));
-  write(path.join(project,'interrupt.mjs'),`import fs from 'node:fs';import path from 'node:path';import {syncBuiltinESMExports} from 'node:module';
-const rename=fs.renameSync;fs.renameSync=(from,to)=>{rename(from,to);if(to===path.resolve('hooks-workspace/.codex/hooks.json'))process.exit(73);};syncBuiltinESMExports();`);
+  fs.copyFileSync(path.join(source,'test/hooks/observe-publication.mjs'),path.join(project,'observe-publication.mjs'));
+  write(path.join(project,'interrupt.mjs'),`import path from 'node:path';import {observePublication} from './observe-publication.mjs';
+observePublication({after(from,to){if(to===path.resolve('hooks-workspace/.codex/hooks.json'))process.exit(73);}});`);
   assert.throws(()=>node('--import','./interrupt.mjs','node_modules/agent-hands/bin/agent-hands.js','hooks-apply','--config','hooks.json'),{status:73});
   assert.match(read(path.join(batch.root,'.codex/hooks.json')),/example-private-value/);
   assert.deepEqual(hook('inspect'),{pending:true,registration:false,targets:['codex','cursor']});

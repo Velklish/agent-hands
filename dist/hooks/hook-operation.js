@@ -2,14 +2,53 @@ import { lstatSync, mkdirSync, realpathSync, unlinkSync } from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { randomUUID } from 'node:crypto';
+import { assertProtectedVolume } from './protected-rename.js';
 import { writeAtomic } from '../layout/fs.js';
-import { applyTargets, cleanJournalTemporaries, checkLatest, checkSnapshots, readHookImage, newHookJournal, finishReconciliation, parseHookJournal, rollbackTargets, snapshot } from './hook-journal.js';
+import { applyTargets, checkJournalTemporaries, cleanJournalTemporaries, checkLatest, checkSnapshots, readHookImage, fileIdentity, journalLimit, newHookJournal, finishReconciliation, parseHookJournal, rollbackTargets, snapshot } from './hook-journal.js';
 export function hookOperationPending(scope) {
     return snapshot(path.join(scope.directory, 'pending.json')) !== null || scope.pointers.some(p => snapshot(p) !== null);
 }
 export function assertHookOperationIdle(scope) {
     if (hookOperationPending(scope))
         throw new Error('Unfinished hook operation');
+}
+function workspaceId(scope) {
+    const root = scope.root ?? path.dirname(scope.directory);
+    const id = fileIdentity(root);
+    if (!id || realpathSync(root) !== root)
+        throw new Error('Protected workspace changed');
+    return id;
+}
+function assertRoot(scope, journal) {
+    if (journal.version === 2 && journal.rootId !== workspaceId(scope))
+        throw new Error('Protected workspace changed');
+}
+function preflight(scope) {
+    assertProtectedVolume([...scope.targets, ...scope.pointers, path.join(scope.directory, 'pending.json')]);
+    const raw = snapshot(path.join(scope.directory, 'pending.json'));
+    if (raw !== null) {
+        const saved = JSON.parse(raw);
+        if (saved?.journal) {
+            if (JSON.parse(saved.reference).pointers[0] !== scope.pointers[0])
+                throw new Error('Unfinished hook operation in another workspace');
+            assertRoot(scope, saved.journal);
+        }
+    }
+}
+// Each target may need a forward and a rollback proof. Bound the exact serialized
+// shape with maximum-width stat fields and a SHA-256, including terminal phase growth.
+function writeJournal(file, reference, participant, journal) {
+    const envelope = { reference, participant, journal };
+    const saved = JSON.stringify(envelope);
+    const width = '9'.repeat(20);
+    const id = width + ':' + width + ':-' + width;
+    const proof = { directory: '.layout-XXXXXX', directoryId: id, from: id, fromHash: 'f'.repeat(64) };
+    const targets = journal.targets.map(row => ({ ...row, physical: { ...row.physical, after: id, restored: id,
+            forward: proof, undo: proof, ancestor: { up: 4096, id } } }));
+    const reserved = JSON.stringify({ ...envelope, journal: { ...journal, phase: 'reconciling', targets } });
+    if (Buffer.byteLength(saved) > journalLimit || Buffer.byteLength(reserved) > journalLimit)
+        throw new Error('Operation exceeds snapshot limit');
+    writeAtomic(file, saved, { mode: 0o600 });
 }
 function exclusive(scope, run) {
     const { directory, targets, pointers } = scope;
@@ -19,6 +58,7 @@ function exclusive(scope, run) {
     if (new Set(files).size !== files.length || files.some(p => path.resolve(p) !== p || p === directory || p.startsWith(directory + path.sep)))
         throw new Error('Overlapping operation scope');
     scope.checkLocation?.();
+    preflight(scope);
     return withHookStateLock(directory, () => {
         scope.checkLocation?.();
         return run(path.join(directory, 'pending.json'));
@@ -56,6 +96,7 @@ function reference(scope, file, id, participant) {
 export function withAccountLock(home, scope, run) {
     if (!home)
         return run();
+    preflight(scope);
     const project = path.join(path.dirname(scope.pointers[0]), 'transaction');
     return exclusive({ ...scope, directory: project }, () => {
         if (snapshot(path.join(project, 'pending.json')) !== null)
@@ -141,8 +182,9 @@ function* reconcile(file, scope, changes, proof, peer) {
         throw new Error('Reconciliation operation proof does not match');
     if ((peer?.id ?? null) !== (participant ?? null))
         throw new Error('Reconciliation requires the original transaction participant');
-    const journal = newHookJournal(changes, scope.targets, 'reconciling');
+    const journal = newHookJournal(changes, scope.targets, 'reconciling', workspaceId(scope));
     checkSnapshots(journal.targets, 'before');
+    const anchor = { directory: scope.root ?? path.dirname(scope.directory), id: journal.rootId };
     if (peer) {
         if (!peer.verifyReconciliation || !proof?.participantSha256)
             throw new Error('Reconciliation requires verified participant evidence');
@@ -152,18 +194,18 @@ function* reconcile(file, scope, changes, proof, peer) {
         checkSnapshots(journal.targets, 'before');
     }
     const save = (phase) => {
-        const encoded = JSON.stringify({ reference, participant: peer?.id, journal: { ...journal, phase } });
-        if (Buffer.byteLength(encoded) > 4 * 1024 * 1024)
-            throw new Error('Operation exceeds snapshot limit');
-        writeAtomic(file, encoded, { mode: 0o600 });
+        assertRoot(scope, journal);
+        writeJournal(file, reference, peer?.id, { ...journal, phase });
     };
     save('reconciling');
     scope.pointers.forEach((pointer, i) => { if (refs[i] === null)
         writeAtomic(pointer, reference, { mode: 0o600 }); });
-    finishReconciliation(journal, () => save('reconciling'));
+    finishReconciliation(journal, () => save('reconciling'), anchor);
     save('committed');
     if (peer)
         yield peer.finish(id, 'commit');
+    assertRoot(scope, journal);
+    cleanJournalTemporaries(journal);
     clear(file, reference, scope.pointers);
 }
 export function reconcileOrphanedHookOperation(scope, changes, proof, peer) {
@@ -179,17 +221,16 @@ function* commit(file, scope, changes, external, peer) {
     const ref = reference(scope, file, id, peer?.id ?? null);
     assertHookOperationIdle(scope);
     scope.checkPreimages?.();
-    let journal = newHookJournal(changes, scope.targets, 'staging');
+    let journal = newHookJournal(changes, scope.targets, 'staging', workspaceId(scope));
+    const anchor = { directory: scope.root ?? path.dirname(scope.directory), id: journal.rootId };
     if (changes.some(c => c.observed) || external.length > 4 || external.some(step => !step.files.length || new Set(step.files).size !== step.files.length || step.files.some(f => !scope.targets.includes(f))))
         throw new Error('Invalid external step scope');
     checkSnapshots(journal.targets, 'before');
     scope.checkPreimages?.();
     const save = (phase) => {
         journal = { ...journal, phase };
-        const saved = JSON.stringify({ reference: ref, participant: peer?.id, journal });
-        if (Buffer.byteLength(saved) > 4 * 1024 * 1024)
-            throw new Error('Operation exceeds snapshot limit');
-        writeAtomic(file, saved, { mode: 0o600 });
+        assertRoot(scope, journal);
+        writeJournal(file, ref, peer?.id, journal);
     };
     save('staging');
     for (const p of scope.pointers)
@@ -229,7 +270,7 @@ function* commit(file, scope, changes, external, peer) {
                 throw new Error('External hook step failed');
         }
         if (writes)
-            applyTargets(journal, () => save('pending'));
+            applyTargets(journal, () => save('pending'), anchor);
         if (peer?.beforeCommit)
             yield peer.beforeCommit(id);
         scope.checkDirectories?.();
@@ -239,22 +280,27 @@ function* commit(file, scope, changes, external, peer) {
     }
     catch (error) {
         // Reload the published checkpoint: an unrecorded external value is never authority for rollback.
+        assertRoot(scope, journal);
         const persisted = JSON.parse(snapshot(file));
         if (persisted?.reference !== ref || persisted.participant !== peer?.id || persisted.journal?.version !== 2)
             throw new Error('Recovery scope mismatch');
         journal = parseHookJournal(JSON.stringify(persisted.journal), scope.targets);
         if (journal.phase !== 'staging') {
-            rollbackTargets(journal, () => save('pending'));
+            rollbackTargets(journal, () => save('pending'), anchor);
             save('aborted');
         }
         if (peer)
             yield peer.finish(id, 'rollback');
+        assertRoot(scope, journal);
+        cleanJournalTemporaries(journal);
         clear(file, ref, scope.pointers);
         throw error;
     }
     save('committed');
     if (peer)
         yield peer.finish(id, 'commit');
+    assertRoot(scope, journal);
+    cleanJournalTemporaries(journal);
     clear(file, ref, scope.pointers);
 }
 async function drive(steps) {
@@ -296,33 +342,57 @@ function* recover(file, scope, moved, peer) {
     if ((recorded.participant !== undefined && recorded.participant !== (peer?.id ?? null)) ||
         ('participant' in envelope ? envelope.participant : undefined) !== peer?.id)
         throw new Error('Recovery requires the original transaction participant');
-    const original = parseHookJournal(JSON.stringify(envelope.journal), scope.targets);
+    let original = parseHookJournal(JSON.stringify(envelope.journal), scope.targets);
     const move = (candidate) => moved && candidate.startsWith(moved.from + path.sep) ? path.join(moved.to, path.relative(moved.from, candidate)) : candidate;
     const additionalPointers = scope.pointers.map(move).filter(p => !scope.pointers.includes(p));
     const terminal = original.phase === 'committed' || original.phase === 'aborted';
     if (moved && (!additionalPointers.length || !additionalPointers.every(p => snapshot(p) === reference || (terminal && snapshot(p) === null))))
         throw new Error('Moved operation pointer does not match');
-    const journal = { ...original, targets: original.targets.map(row => ({ ...row, file: move(row.file) })) };
-    if (new Set(journal.targets.map(row => row.file)).size !== journal.targets.length)
-        throw new Error('Overlapping recovery targets');
+    assertRoot(scope, original);
     if (scope.pointers.some(p => { const v = snapshot(p); return v !== null && v !== reference; }))
         throw new Error('Unrecognized operation pointer');
-    const save = (phase) => writeAtomic(file, JSON.stringify({ reference, participant: peer?.id, journal: { ...original, phase } }), { mode: 0o600 });
+    const relocated = original.targets.map(row => ({ ...row, file: move(row.file) }));
+    if (new Set(relocated.map(row => row.file)).size !== relocated.length)
+        throw new Error('Overlapping recovery targets');
+    if (original.version === 1 && !terminal) {
+        // v1 authorizes only byte comparisons. Pin what was actually observed at upgrade,
+        // then use the v2 publication protocol for every subsequent recovery write.
+        const rollback = original.phase === 'pending';
+        const changes = relocated.map(row => {
+            const before = snapshot(row.file);
+            if (before !== row.before && before !== row.after && !(rollback && row.observed?.includes(before)))
+                throw new Error('Protected target has an unrecognized value');
+            return { file: row.file, before, after: rollback ? row.before : row.after };
+        });
+        const upgraded = newHookJournal(changes, changes.map(row => row.file), 'reconciling', workspaceId(scope));
+        original = { ...upgraded, ...(rollback && { recoveryDecision: 'rollback' }),
+            targets: upgraded.targets.map((row, i) => ({ ...row, file: scope.targets[i] })) };
+        writeJournal(file, reference, peer?.id, original);
+    }
+    const journal = { ...original, targets: original.targets.map(row => ({ ...row, file: move(row.file) })) };
+    const save = (phase) => {
+        assertRoot(scope, journal);
+        writeJournal(file, reference, peer?.id, { ...original, phase });
+    };
+    const anchor = { directory: scope.root ?? path.dirname(scope.directory), id: workspaceId(scope) };
     let decision = journal.phase === 'committed' ? 'commit' : 'rollback';
+    checkJournalTemporaries(journal, terminal);
     if (terminal)
-        checkSnapshots(journal.targets, journal.phase === 'committed' ? 'after' : 'before');
+        checkSnapshots(journal.targets, journal.phase === 'committed' ? 'after' : 'before', true);
     else if (journal.phase !== 'staging') {
         if (journal.phase === 'pending')
-            rollbackTargets(journal, () => save('pending'));
+            rollbackTargets(journal, () => save('pending'), anchor);
         else {
-            finishReconciliation(journal, () => save('reconciling'));
+            finishReconciliation(journal, () => save('reconciling'), anchor);
             decision = 'commit';
         }
         save(decision === 'commit' ? 'committed' : 'aborted');
     }
-    cleanJournalTemporaries(journal);
+    assertRoot(scope, journal);
     if (peer)
-        yield peer.finish(recorded.id, decision);
+        yield peer.finish(recorded.id, journal.recoveryDecision ?? decision);
+    assertRoot(scope, journal);
+    cleanJournalTemporaries(journal);
     clear(file, reference, [...scope.pointers, ...additionalPointers]);
 }
 export function recoverHookOperation(scope, moved) {

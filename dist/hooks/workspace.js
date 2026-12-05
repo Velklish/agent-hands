@@ -20,7 +20,7 @@ function locations(input) {
     const native = format(target);
     const document = path.join(base, native.path);
     const state = path.join(local, target, 'ownership.json');
-    return { base, local, native, target, document, state, scope: { ...hookStateScope(local), targets: [document, state], checkLocation } };
+    return { base, local, native, target, document, state, scope: { ...hookStateScope(local), root: base, targets: [document, state], checkLocation } };
 }
 function hookEntries(native, wanted) {
     if (typeof wanted.enabled !== 'boolean' || !Array.isArray(wanted.hooks))

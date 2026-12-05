@@ -1,3 +1,4 @@
+import { observePublication } from './observe-publication.mjs';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { syncBuiltinESMExports } from 'node:module';
@@ -31,6 +32,7 @@ if (child === '--child') {
     rename(...args);
     if (++count === Number(boundary)) process.exit(73);
   };
+  observePublication({after(){if (++count === Number(boundary)) process.exit(73);}});
   const unlink = fs.unlinkSync;
   fs.unlinkSync = (...args) => { unlink(...args); if (++count === Number(boundary)) process.exit(73); };
   syncBuiltinESMExports();

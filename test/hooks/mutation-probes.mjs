@@ -38,6 +38,7 @@ try {
   }
   const operation = 'test/hooks/hook-operation.test.mjs';
   fs.copyFileSync(operation,path.join(root,operation));
+  fs.copyFileSync('test/hooks/observe-publication.mjs',path.join(root,'test/hooks/observe-publication.mjs'));
   const native = 'dist/layout/adapters/claude/registration.js';
   for (const [module,suite,from,to,reason,expected] of [
     [native,registration,'exit !== 0 || !project','!project','native failure','native failure cannot confirm'],
