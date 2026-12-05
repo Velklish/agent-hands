@@ -85,7 +85,28 @@ cannot discover the nested location, and switching versions alone does not reatt
 
 `inspectWorkspaceHookOwnership({root,target})` returns `null` without a receipt; otherwise it returns confirmed `owners` and `released` identifiers. It verifies the receipt against the current document. Missing or ambiguous callbacks raise a conflict instead of reporting stale ownership as active.
 
-`prepareWorkspaceHooks(input)` returns an opaque, single-use plan for `applyPreparedWorkspaceHooks(plan, participant)`. Use this when a separate writer must commit its own layout, links and manifest with the hook settings. The caller preflights its own resources before starting. The package checks its snapshots again under the writer lock before calling the participant.
+Use `verifyWorkspaceHookOwnership({root, target, stateLocation?, wanted?})` for a read-only decision.
+Without `wanted`, a valid v2 receipt and its exact native callbacks give `verified`.
+Pass `wanted: {enabled, hooks}` to compare a selection. An identical document, ordered ownership
+entries and released list give `equivalent`, or `released` when the selection requests a previously
+released owner. A changed plan gives `mismatch`. These results include the current `owners`,
+`released`, `encoding` and an `assertCurrent()` function. It throws `WorkspaceHookVerificationError`
+with `code: 'stale-snapshot'` if the physical scope, document or receipt has changed, including a
+same-path replacement with identical bytes.
+
+A missing receipt gives `missing-receipt`. A conflict carries a `code` identifying an unsupported
+target, pending operation, unsafe state location, invalid receipt or document, unsupported encoding,
+missing or ambiguous callback, callback collision or unreadable state. Command strings stay private.
+
+Codex accepts lossless legacy JSON spellings such as `"\u0068ooks"`. On an equivalent selection
+the planner preserves the original document and receipt bytes, including group and callback order.
+Exact decimal and exponent spellings such as `1.0` and `1e0` retain their bytes. Duplicate members
+and numbers that would change value on reserialization prevent verification. A change that would rewrite a legacy
+document throws `WorkspaceHookVerificationError` with `code: 'unsupported-encoding'`. Inspect the
+native document and save it in canonical JSON before retrying that change. A receipt-free migration
+still requires the exact `legacy.documentSha256` and matching callbacks.
+
+`prepareWorkspaceHooks(input)` returns an opaque, single-use plan for `applyPreparedWorkspaceHooks(plan, participant)`. Use this when a separate writer must commit its own layout, links and manifest with the hook settings. The caller preflights its own resources before starting. The package checks its snapshots again under the writer lock before calling the participant, including for a plan with zero changes.
 
 The prepared plan's `registrations` lists the harness, requested version, known previous version and action (`install`, `update`, or `current`). After a successful apply, the result lists the confirmed status (`installed`, `updated`, or `current`). An empty list means the batch requested no registration.
 
@@ -94,7 +115,58 @@ The prepared plan's `registrations` lists the harness, requested version, known 
 - Optional `await beforeCommit(operationId)` runs after native registration and hook writes, before the journal commits. Write the reversible marker or manifest here if it depends on native success. A rejection rolls back the protected documents and calls `finish` with `rollback`.
 - `await finish(operationId, 'commit' | 'rollback')` completes the recorded decision. It must be idempotent and able to handle an interrupted stage, including a rollback before the first participant write.
 
-The package journals the operation before staging and records the decision before calling `finish`. On restart, call `inspectWorkspaceHookOperation({root, accountHome?})`. Supply the account home if registration was possible: its journal can already exist before the project pointer is published. Account snapshots stay in the account's private transaction directory. If another project holds the account journal, inspection returns `pending: false` and `blockedBy: 'another-project'` without identifying that project. Resume recovery from the project where the transaction began. If pending, call `recoverWorkspaceHooks({root, targets, accountHome?}, participant)` with the recorded target selection and original participant. Include the original account home for registration and explicit account-scoped batches. Recovery refuses unknown file contents; it does not overwrite a concurrent edit. A missing journal or unrecognized partial native write requires reconciliation before retry. A participant with only in-memory undo cannot provide restart recovery.
+The package journals the operation before staging and records the decision before calling `finish`. On restart, call `inspectWorkspaceHookOperation({root, accountHome?})`. Supply the account home if registration was possible: its journal can already exist before the project pointer is published. Account snapshots stay in the account's private transaction directory. If another project holds the account journal, inspection returns `pending: false` and `blockedBy: 'another-project'` without identifying that project. Resume recovery from the project where the transaction began. If pending, call `recoverWorkspaceHooks({root, targets, accountHome?}, participant)` with the recorded target selection and original participant. Include the original account home for registration and explicit account-scoped batches. Recovery checks the saved file images even when the journal already records a terminal decision. Recovery refuses unknown file contents; it does not overwrite a concurrent edit. A missing journal or unrecognized partial native write requires reconciliation before retry. A participant with only in-memory undo cannot provide restart recovery.
+
+New operations record the physical workspace root in both the v2 journal and its surviving pointers.
+Reconciliation checks that identity before accepting evidence for a missing journal. The writer
+reserves space in the 4 MiB journal for publication, registration and rollback checkpoints before
+staging. Verified external registration outputs are recorded by digest and file identity. Recovery checks
+the root, file identities and bytes before changing a protected target or finishing the participant.
+A same-byte replacement stops recovery. A staging refusal preserves native files. An unchanged
+selection checks its physical snapshots again after the participant's final pre-commit callback.
+
+On macOS arm64, the writer uses Node's built-in FFI and the Darwin directory-relative rename API.
+Before acquiring a writer lock, it queries each target volume for atomic exchange and exclusive
+rename support and checks that the staging helper can call FFI. The helper uses the working
+directory and environment captured by that check. A missing capability, unavailable FFI, the Node
+permission model or a different platform produces `Protected hook publication unavailable` before the transaction writes. Read-only
+planning, inspection and verification work independently of this check.
+
+| Verified environment | Hook transaction |
+| --- | --- |
+| macOS 27.0.1 arm64, Node 26.13.0, APFS with both capabilities | Publish, delete and recover |
+| Same host with `--no-experimental-ffi` or the Node permission model | Refuse before creating workspace state |
+| Caller enables FFI explicitly, helper inherits `NODE_OPTIONS=--no-experimental-ffi` | Refuse before workspace and account locks or participant staging |
+
+The writer prepares each reserve relative to an open, verified ancestor. A short-lived Node process
+inherits its directory descriptor, descends one directory at a time without following symbolic links,
+and creates the image exclusively. It writes and sets permissions through the open file descriptor.
+For replacement, the writer exchanges the prepared file with the live file. For deletion, it moves
+the live inode to an empty reserved name. The journal identifies the private sibling directory
+`.layout-*` and its `image` entry for each publication. Recovery verifies the displaced inode
+and bytes. The absence of the native file alone cannot prove a deletion. When the exchange
+displaces a conflicting file, the native path contains the published version and the reserved
+entry contains the displaced version. If the destination appears during exclusive creation, that
+file keeps the native name and the prepared version stays in the reserved entry. Application stops
+and the journal stays pending. Preserve
+both paths and the journal when resolving the conflict. Successful completion removes the verified
+reserved entries. A process stopped while preparing a private directory, before its identity reaches
+the journal, can leave that directory for manual inspection. Losing the journal can likewise leave
+reserved entries that reconciliation cannot identify. These private directories and the writer's
+coordination files must remain under the control of the transaction while it runs.
+
+To resume a historical v1 operation, supply its original participant. The reader validates the
+byte snapshots that v1 recorded. Before changing a target, it stages the desired images and pins their identities and digests
+in a compact v2 journal. This also handles a released journal at the 4 MiB limit. Recovery
+retains the original operation ID and participant decision. If only the v1 envelope identifies
+the participant, the v2 checkpoint stores SHA-256 of its JSON-encoded string ID. This preserves
+the identity of unpaired UTF-16 surrogates. An older prerelease checkpoint holding only a raw
+UTF-8 digest can prove identity only for well-formed IDs without U+FFFD.
+
+Before downgrading to v0.3.0, finish any open v2 operation with a compatible package and verify that
+`inspectWorkspaceHookOperation` returns `pending: false`. Then switch versions. The v0.3.0 reader
+refuses an open v2 journal. A prerelease v2 journal missing the workspace identity cannot authorize
+recovery in this version.
 
 For a lost journal with a verified surviving pointer, pass the complete proof as `reconcile`
 in the batch recovery scope. If a participant was recorded, it must implement the read-only

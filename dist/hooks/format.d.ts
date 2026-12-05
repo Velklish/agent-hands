@@ -20,6 +20,7 @@ export interface HookFormat {
     registrationPath?(local: string): string;
     inspectProjectRegistration?(input: WorkspaceRegistrationInspection, local: string): WorkspaceRegistrationStatus;
     verifyRegistrationReceipt?(root: string, home: string | undefined, local: string): void;
+    acceptsLegacyJson?: true;
     path: string;
     empty(): Fields;
     accepts(shell: Fields): boolean;

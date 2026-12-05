@@ -49,5 +49,6 @@ export type Slot = {
     list: unknown[];
     location: Location;
 };
+export declare function parseHookJson(text: unknown, legacyNumbers?: boolean): unknown;
 export declare function planHooks(input: HookInput): HookPlan;
 export {};

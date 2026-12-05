@@ -1,4 +1,5 @@
 export declare const hooks: {
+    acceptsLegacyJson: true;
     path: string;
     matches: (a: import("../../../hooks/format.js").Fields, b: import("../../../hooks/format.js").Fields) => boolean;
     append: (list: unknown[], entry: import("../../../hooks/hook-plan.js").HookEntry) => void;

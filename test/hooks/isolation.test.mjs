@@ -49,12 +49,10 @@ for (const [target,document] of Object.entries(paths)) test(`${target}: hook CLI
   assert.deepEqual(readResult(cli(root,binary,target,'inspect')),{pending:false,registration:false,ownership:[{target,ownership:{owners:1,released:0}}]});
   const selected = [path.join(root,document),receipt(target)];
   const selectedImages = selected.map(image);
+  fs.copyFileSync(new URL('./observe-publication.mjs',import.meta.url),path.join(dir,'observe-publication.mjs'));
   const interrupt = put(dir,'interrupt.mjs',`
-    import fs from 'node:fs';
-    import {syncBuiltinESMExports} from 'node:module';
-    const rename = fs.renameSync;
-    fs.renameSync = (from,to) => { rename(from,to); if (to === ${JSON.stringify(selected[0])}) process.exit(73); };
-    syncBuiltinESMExports();
+    import {observePublication} from './observe-publication.mjs';
+    observePublication({after(from,to){if (to === ${JSON.stringify(selected[0])}) process.exit(73);}});
   `);
   assert.equal(cli(root,binary,target,'interrupt',interrupt).status,73);
   assert.match(fs.readFileSync(selected[0],'utf8'),/updated/);
@@ -71,6 +69,11 @@ for (const [target,document] of Object.entries(paths)) test(`${target}: hook CLI
   assert.deepEqual(selected.map(image),selectedImages);
   assert.deepEqual(neighbors.map(image),neighborImages);
 
+  const verify = `import assert from 'node:assert/strict';
+    import {verifyWorkspaceHookOwnership} from 'agent-hands';
+    const input = ${JSON.stringify({root,target,enabled:true,hooks:[hook]})};
+    assert.equal(verifyWorkspaceHookOwnership({...input,wanted:input}).status,'equivalent');`;
+  execFileSync(process.execPath,['--input-type=module','-e',verify],{cwd:dir,stdio:'pipe'});
   fs.appendFileSync(path.join(pkg,'dist/layout/adapters',target,'hooks.js'),`\nimport '../${target === 'cursor' ? 'claude' : 'cursor'}/hooks.js';`);
   const program = `import {planWorkspaceHooks} from 'agent-hands';planWorkspaceHooks(${JSON.stringify({root,target,enabled:true,hooks:[hook]})});`;
   assert.throws(() => execFileSync(process.execPath,['--input-type=module','-e',program],{cwd:dir,stdio:'pipe'}),/ERR_MODULE_NOT_FOUND/);

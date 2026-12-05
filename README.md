@@ -49,7 +49,7 @@ state. See [shared MCP ownership](docs/reference/layout.md#shared-mcp-ownership)
 
 ## Manage workspace hooks
 
-From a fresh consuming project, run the [bundled example](examples/hooks.mjs). It creates a sample workspace and a single configuration for Codex and Cursor.
+Hook transactions require macOS arm64, built-in Node FFI in both the caller and its staging helper, and a volume that supports Darwin atomic exchange and exclusive rename. On other runtimes the hook writer refuses before creating workspace state. Read-only planning, inspection and receipt verification remain available. From a fresh consuming project, run the [bundled example](examples/hooks.mjs). It creates a sample workspace and a single configuration for Codex and Cursor.
 
 ```sh
 node node_modules/agent-hands/examples/hooks.mjs
@@ -57,6 +57,8 @@ npx --no-install agent-hands hooks-plan --config hooks.json
 npx --no-install agent-hands hooks-apply --config hooks.json
 npx --no-install agent-hands hooks-inspect --config hooks.json
 ```
+
+Use `verifyWorkspaceHookOwnership` from the package root to check a receipt and compare a desired hook selection without writing.
 
 If an apply is interrupted, run `npx --no-install agent-hands hooks-recover --config hooks.json` with the original configuration. See [workspace hooks](docs/reference/hooks.md) for the single-target form and the JavaScript API.
 

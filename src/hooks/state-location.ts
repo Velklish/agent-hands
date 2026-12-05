@@ -1,5 +1,6 @@
 import { lstatSync, realpathSync } from 'node:fs';
 import path from 'node:path';
+import { UnsafeHookPathError } from './hook-journal.js';
 import type { WorkspaceHookStateScope } from './options.js';
 
 export const hookStateDirectories = ['.agent-hands/hooks','.agents/agent-hands/hooks'] as const;
@@ -11,7 +12,7 @@ export function physicalDirectory(root: string, directory: string) {
     current = path.join(current,component);
     const stat = lstatSync(current,{throwIfNoEntry:false});
     if (!stat) return false;
-    if (!stat.isDirectory() || realpathSync(current) !== current) throw new Error('Expected a physical hook state directory');
+    if (!stat.isDirectory() || realpathSync(current) !== current) throw new UnsafeHookPathError('Expected a physical hook state directory');
   }
   return true;
 }
@@ -26,7 +27,7 @@ export function hookStatePaths({root,stateLocation = 'default'}:WorkspaceHookSta
   const checkLocation = () => {
     physicalDirectory(base,local);
     try {
-      if (lstatSync(alternate,{throwIfNoEntry:false})) throw new Error('Hook state exists at the other location. Migrate it explicitly before use.');
+      if (lstatSync(alternate,{throwIfNoEntry:false})) throw new UnsafeHookPathError('Hook state exists at the other location. Migrate it explicitly before use.');
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== 'ENOTDIR') throw error;
     }

@@ -19,5 +19,7 @@ export { localStatus, countZone, offDefault, defaultUnknown, aheadUnknown } from
 export { enterEntrypoint, entrypointArgv, parseRuntimeTarget, supportsNode } from './runtime.js';
 export { bundledAssets } from './resources.js';
 export { applyWorkspaceHooks, applyPreparedWorkspaceHooks, inspectWorkspaceHookOperation, inspectWorkspaceHookOwnership, planWorkspaceHooks, prepareWorkspaceHooks, recoverWorkspaceHooks } from './hooks/workspace.js';
+export { verifyWorkspaceHookOwnership } from './hooks/workspace.js';
+export { WorkspaceHookVerificationError } from './hooks/verification.js';
 export { inspectWorkspaceRegistration, migrateWorkspaceHookState } from './hooks/workspace.js';
 export { workspaceHookOutcome } from './hooks/outcome.js';

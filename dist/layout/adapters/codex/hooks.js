@@ -1,3 +1,3 @@
 import { descriptor } from './descriptor.js';
 import { grouped } from '../../../hooks/grouped.js';
-export const hooks = { ...grouped, path: descriptor.hooks.path };
+export const hooks = { ...grouped, acceptsLegacyJson: true, path: descriptor.hooks.path };

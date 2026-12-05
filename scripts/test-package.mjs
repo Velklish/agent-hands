@@ -35,10 +35,29 @@ function smoke(spec,label) {
   const cli=(...args)=>run(path.join(project,'node_modules/.bin/agent-hands'),args,project);
   const block=(file)=>read(path.join(pkg,file)).match(/```js\n([\s\S]+?)\n```/)[1];
   write(path.join(project,'example.mjs'),block('README.md')); node('example.mjs');
+  let publication = true;
   for(const command of read(path.join(pkg,'README.md')).matchAll(/^(node node_modules\/agent-hands\/.+|npx --no-install agent-hands .+)$/gm)) {
     const args = command[1].split(' ');
     if (args[0] === 'node') node(...args.slice(1));
-    else cli(...args.slice(3));
+    else if (args[3] === 'hooks-apply') {
+      try { cli(...args.slice(3)); } catch (error) {
+        assert.equal(error.status,1);
+        assert.equal(error.stderr.trim(),'hooks-apply failed. Check the configuration and workspace state. Use hooks-inspect to check for a pending operation.');
+        node('--input-type=module','-e',`import assert from 'node:assert/strict'; import fs from 'node:fs';
+          import {applyWorkspaceHooks,planWorkspaceHooks,inspectWorkspaceHookOwnership,verifyWorkspaceHookOwnership} from 'agent-hands';
+          const data=JSON.parse(fs.readFileSync('hooks.json'));
+          assert.deepEqual(fs.readdirSync(data.root),[]);
+          assert.throws(()=>applyWorkspaceHooks(data),{message:'Protected hook publication unavailable'});
+          assert.deepEqual(planWorkspaceHooks(data),{changed:true,shifted:false});
+          for(const wanted of data.selections){
+            const scope={root:data.root,target:wanted.target};
+            assert.equal(inspectWorkspaceHookOwnership(scope),null);
+            assert.deepEqual(verifyWorkspaceHookOwnership({...scope,wanted}),{status:'missing-receipt'});
+          }
+          assert.deepEqual(fs.readdirSync(data.root),[]);`);
+        publication = false;
+      }
+    } else cli(...args.slice(3));
   }
   const config=['--config','layout.json','--state','cursor-state.json'];
   assert.equal(JSON.parse(cli('apply',...config)).updated.length,0);
@@ -60,76 +79,93 @@ function smoke(spec,label) {
   const hookConfig = path.join(project,'hooks.json');
   const batch = JSON.parse(read(hookConfig));
   const hook = (cmd, file = 'hooks.json') => JSON.parse(cli('hooks-' + cmd,'--config',file));
-  assert.deepEqual(hook('plan'),{changed:false,shifted:false});
-  assert.deepEqual(hook('inspect'),{pending:false,registration:false,ownership:['codex','cursor'].map(target=>({target,ownership:{owners:1,released:0}}))});
-  node('--input-type=module','-e',`import assert from 'node:assert/strict';import {readFileSync} from 'node:fs';import {artifactGroup, collectSkills, createOutputWriter, inspectWorkspaceHookOwnership, planWorkspaceHooks} from 'agent-hands';
+  if (publication) checkPublication();
+  else {
+    assert.deepEqual(hook('plan'),{changed:true,shifted:false});
+    assert.deepEqual(hook('inspect'),{pending:false,registration:false,ownership:batch.selections.map(({target})=>({target,ownership:null}))});
+    assert.deepEqual(fs.readdirSync(batch.root),[]);
+  }
+  function checkPublication() {
+    assert.deepEqual(hook('plan'),{changed:false,shifted:false});
+    assert.deepEqual(hook('inspect'),{pending:false,registration:false,ownership:['codex','cursor'].map(target=>({target,ownership:{owners:1,released:0}}))});
+    node('--input-type=module','-e',`import assert from 'node:assert/strict';import {readFileSync} from 'node:fs';import {inspectWorkspaceHookOwnership, verifyWorkspaceHookOwnership, planWorkspaceHooks} from 'agent-hands';
 const data=JSON.parse(readFileSync('hooks.json','utf8')); assert.deepEqual(planWorkspaceHooks(data),{changed:false,shifted:false});
-for(const {target} of data.selections) assert.deepEqual(inspectWorkspaceHookOwnership({root:data.root,target}),{owners:['node-version'],released:[]});
-const writer=createOutputWriter(data.root,{files:{}});writer.stage('sample','rendered');writer.preflight();writer.apply();
+for(const selection of data.selections) {
+    const scope={root:data.root,target:selection.target};
+    assert.deepEqual(inspectWorkspaceHookOwnership(scope),{owners:['node-version'],released:[]});
+    const result=verifyWorkspaceHookOwnership({...scope,wanted:selection});
+    assert.equal(result.status,'equivalent');
+    result.assertCurrent();
+}
+`);
+    const previous = read(path.join(batch.root,'.codex/hooks.json'));
+    batch.stateLocation = 'agents';
+    write(hookConfig,JSON.stringify(batch));
+    assert.throws(()=>hook('plan'),{status:1});
+    assert.deepEqual(hook('migrate'),{changed:true});
+    assert.deepEqual(hook('migrate'),{changed:false});
+    assert.equal(fs.existsSync(path.join(batch.root,'.agent-hands')),false);
+    assert.equal(read(path.join(batch.root,'.codex/hooks.json')),previous);
+    assert.deepEqual(hook('plan'),{changed:false,shifted:false});
+    batch.selections[0].hooks[0].command = 'echo example-private-value';
+    write(hookConfig,JSON.stringify(batch));
+    write(path.join(project,'single.json'),JSON.stringify({root:batch.root,stateLocation:batch.stateLocation,...batch.selections[0]}));
+    fs.copyFileSync(path.join(source,'test/hooks/observe-publication.mjs'),path.join(project,'observe-publication.mjs'));
+    write(path.join(project,'interrupt.mjs'),`import path from 'node:path';import {observePublication} from './observe-publication.mjs';
+observePublication({after(from,to){if(to===path.resolve('hooks-workspace/.codex/hooks.json'))process.exit(73);}});`);
+    assert.throws(()=>node('--import','./interrupt.mjs','node_modules/agent-hands/bin/agent-hands.js','hooks-apply','--config','hooks.json'),{status:73});
+    assert.match(read(path.join(batch.root,'.codex/hooks.json')),/example-private-value/);
+    assert.deepEqual(hook('inspect'),{pending:true,registration:false,targets:['codex','cursor']});
+    assert.throws(()=>hook('recover','single.json'),error=>error.status===1 && /original hook targets/.test(error.stderr));
+    assert.deepEqual(hook('recover'),{recovered:true});
+    assert.equal(read(path.join(batch.root,'.codex/hooks.json')),previous);
+    assert.deepEqual(hook('recover'),{recovered:false});
+    assert.deepEqual(hook('apply','single.json'),{changed:true,shifted:false});
+    assert.deepEqual(hook('inspect','single.json'),{pending:false,registration:false,ownership:[{target:'codex',ownership:{owners:1,released:0}}]});
+    batch.selections[0].hooks[0].command = 'echo verified-orphan';
+    write(hookConfig,JSON.stringify(batch));
+    assert.throws(()=>node('--import','./interrupt.mjs','node_modules/agent-hands/bin/agent-hands.js','hooks-apply','--config','hooks.json'),{status:73});
+    const hookState = path.join(batch.root,'.agents/agent-hands/hooks');
+    const pointer = read(path.join(hookState,'pending'));
+    fs.unlinkSync(path.join(hookState,'transaction/pending.json'));
+    assert.throws(()=>hook('recover'),{status:1});
+    assert.equal(hook('inspect').reconciliation,undefined);
+    const {reconciliation:{operationId,evidence,participantRequired,supported}} = JSON.parse(cli('hooks-inspect','--config','hooks.json','--evidence'));
+    assert.equal(participantRequired,false);
+    assert.equal(supported,true);
+    assert.equal(evidence.length,4);
+    const reconcile = proof => {
+      write(path.join(project,'proof.json'),JSON.stringify(proof));
+      return JSON.parse(cli('hooks-recover','--config','hooks.json','--reconcile','proof.json'));
+    };
+    const documents = [{target:'codex',action:'release',owners:['node-version']},{target:'cursor',action:'accept'}];
+    assert.throws(()=>reconcile({operationId,evidence:evidence.slice(1),documents}),{status:1});
+    assert.equal(read(path.join(hookState,'pending')),pointer);
+    assert.throws(()=>reconcile({operationId,evidence,documents:documents.map(({target})=>({target,action:'accept'}))}),{status:1});
+    assert.equal(read(path.join(hookState,'pending')),pointer);
+    assert.deepEqual(reconcile({operationId,evidence,documents}),{recovered:true});
+    assert.match(read(path.join(batch.root,'.codex/hooks.json')),/verified-orphan/);
+    assert.deepEqual(hook('inspect','single.json'),{pending:false,registration:false,ownership:[{target:'codex',ownership:{owners:0,released:1}}]});
+    write(hookConfig,JSON.stringify({...batch,stateLocation:'default'}));
+    assert.deepEqual(hook('migrate'),{changed:true});
+    assert.equal(fs.existsSync(hookState),false);
+    write(path.join(project,'single.json'),JSON.stringify({root:batch.root,...batch.selections[0]}));
+    write(path.join(batch.root,'.codex/hooks.json'),'invalid-private-setting');
+    assert.throws(()=>hook('apply','single.json'),error=>error.status===1 && !error.stdout &&
+      !/invalid-private-setting|example-private-value|hooks-workspace/.test(error.stderr));
+  }
+  node('--input-type=module','-e',`import assert from 'node:assert/strict';import {readFileSync} from 'node:fs';import {createOutputWriter,artifactGroup,collectSkills} from 'agent-hands';
+const data=JSON.parse(readFileSync('hooks.json')); const writer=createOutputWriter(data.root,{files:{}});writer.stage('sample','rendered');writer.preflight();writer.apply();
 assert.equal(readFileSync(data.root+'/sample','utf8'),'rendered');assert.ok(writer.files.sample);
 assert.equal(artifactGroup(['sample'],'sample/one'),'sample');assert.deepEqual(collectSkills([]).skills,[]);
 for(const suffix of ['dist/index.js','dist/layout/adapters/cursor/index.js','dist/hooks/workspace.js','src/index.ts','package.json'])
   await assert.rejects(import('agent-hands/'+suffix),{code:'ERR_PACKAGE_PATH_NOT_EXPORTED'});`);
-  const previous = read(path.join(batch.root,'.codex/hooks.json'));
-  batch.stateLocation = 'agents';
-  write(hookConfig,JSON.stringify(batch));
-  assert.throws(()=>hook('plan'),{status:1});
-  assert.deepEqual(hook('migrate'),{changed:true});
-  assert.deepEqual(hook('migrate'),{changed:false});
-  assert.equal(fs.existsSync(path.join(batch.root,'.agent-hands')),false);
-  assert.equal(read(path.join(batch.root,'.codex/hooks.json')),previous);
-  assert.deepEqual(hook('plan'),{changed:false,shifted:false});
-  batch.selections[0].hooks[0].command = 'echo example-private-value';
-  write(hookConfig,JSON.stringify(batch));
-  write(path.join(project,'single.json'),JSON.stringify({root:batch.root,stateLocation:batch.stateLocation,...batch.selections[0]}));
-  write(path.join(project,'interrupt.mjs'),`import fs from 'node:fs';import path from 'node:path';import {syncBuiltinESMExports} from 'node:module';
-const rename=fs.renameSync;fs.renameSync=(from,to)=>{rename(from,to);if(to===path.resolve('hooks-workspace/.codex/hooks.json'))process.exit(73);};syncBuiltinESMExports();`);
-  assert.throws(()=>node('--import','./interrupt.mjs','node_modules/agent-hands/bin/agent-hands.js','hooks-apply','--config','hooks.json'),{status:73});
-  assert.match(read(path.join(batch.root,'.codex/hooks.json')),/example-private-value/);
-  assert.deepEqual(hook('inspect'),{pending:true,registration:false,targets:['codex','cursor']});
-  assert.throws(()=>hook('recover','single.json'),error=>error.status===1 && /original hook targets/.test(error.stderr));
-  assert.deepEqual(hook('recover'),{recovered:true});
-  assert.equal(read(path.join(batch.root,'.codex/hooks.json')),previous);
-  assert.deepEqual(hook('recover'),{recovered:false});
-  assert.deepEqual(hook('apply','single.json'),{changed:true,shifted:false});
-  assert.deepEqual(hook('inspect','single.json'),{pending:false,registration:false,ownership:[{target:'codex',ownership:{owners:1,released:0}}]});
-  batch.selections[0].hooks[0].command = 'echo verified-orphan';
-  write(hookConfig,JSON.stringify(batch));
-  assert.throws(()=>node('--import','./interrupt.mjs','node_modules/agent-hands/bin/agent-hands.js','hooks-apply','--config','hooks.json'),{status:73});
-  const hookState = path.join(batch.root,'.agents/agent-hands/hooks');
-  const pointer = read(path.join(hookState,'pending'));
-  fs.unlinkSync(path.join(hookState,'transaction/pending.json'));
-  assert.throws(()=>hook('recover'),{status:1});
-  assert.equal(hook('inspect').reconciliation,undefined);
-  const {reconciliation:{operationId,evidence,participantRequired,supported}} = JSON.parse(cli('hooks-inspect','--config','hooks.json','--evidence'));
-  assert.equal(participantRequired,false);
-  assert.equal(supported,true);
-  assert.equal(evidence.length,4);
-  const reconcile = proof => {
-    write(path.join(project,'proof.json'),JSON.stringify(proof));
-    return JSON.parse(cli('hooks-recover','--config','hooks.json','--reconcile','proof.json'));
-  };
-  const documents = [{target:'codex',action:'release',owners:['node-version']},{target:'cursor',action:'accept'}];
-  assert.throws(()=>reconcile({operationId,evidence:evidence.slice(1),documents}),{status:1});
-  assert.equal(read(path.join(hookState,'pending')),pointer);
-  assert.throws(()=>reconcile({operationId,evidence,documents:documents.map(({target})=>({target,action:'accept'}))}),{status:1});
-  assert.equal(read(path.join(hookState,'pending')),pointer);
-  assert.deepEqual(reconcile({operationId,evidence,documents}),{recovered:true});
-  assert.match(read(path.join(batch.root,'.codex/hooks.json')),/verified-orphan/);
-  assert.deepEqual(hook('inspect','single.json'),{pending:false,registration:false,ownership:[{target:'codex',ownership:{owners:0,released:1}}]});
-  write(hookConfig,JSON.stringify({...batch,stateLocation:'default'}));
-  assert.deepEqual(hook('migrate'),{changed:true});
-  assert.equal(fs.existsSync(hookState),false);
-  write(path.join(project,'single.json'),JSON.stringify({root:batch.root,...batch.selections[0]}));
   const invalid = path.join(project,'malformed-config-value.json');
   write(invalid,'{"example-private-value": unsupported}');
   assert.throws(()=>hook('plan',invalid),error=>error.status===1 &&
     error.stderr.trim()==='Cannot read hook configuration as JSON' && !error.stdout);
   write(invalid,JSON.stringify({root:batch.root,target:'opencode',enabled:true,hooks:[]}));
   assert.throws(()=>hook('plan',invalid),error=>error.status===1 && /OpenCode uses plugins/.test(error.stderr));
-  write(path.join(batch.root,'.codex/hooks.json'),'invalid-private-setting');
-  assert.throws(()=>hook('apply','single.json'),error=>error.status===1 && !error.stdout &&
-    !/invalid-private-setting|example-private-value|hooks-workspace/.test(error.stderr));
   const outsideVoice = path.join(temp, label + '-voice');
   fs.mkdirSync(outsideVoice);
   inspectPackedVoice(project, outsideVoice);
@@ -160,7 +196,7 @@ nav.scan([4]);
 planLayout({...input,target:'unknown'});`);
   // Use an external compiler, resolving declarations only from the installed project.
   run(process.execPath,[path.join(source,'node_modules/typescript/bin/tsc'),'--ignoreConfig','--strict','--noEmit','--module','NodeNext','consumer.mts'],project);
-  console.log(`${label}: CLI, root JavaScript, strict TypeScript, state migration, interrupted batch recovery, orphan reconciliation and installed examples passed`);
+  console.log(`${label}: CLI, root JavaScript, strict TypeScript and installed examples passed. Hooks: ${publication ? 'published, migrated, recovered and reconciled' : 'read-only API and refusal before writing'}`);
 }
 function checkLayoutRollback(project, node) {
   write(path.join(project,'fail-layout-state.mjs'), `import fs from 'node:fs';import path from 'node:path';import {syncBuiltinESMExports} from 'node:module';

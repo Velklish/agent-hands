@@ -1,6 +1,7 @@
 import type { LayoutTarget } from '../layout/adapter.js';
 import type { HookTarget as CommandTarget } from './hook-plan.js';
 import { type WorkspaceParticipant } from './hook-operation.js';
+import { type WorkspaceHookVerification } from './verification.js';
 import type { WorkspaceHookDiagnostic, WorkspacePreferences, WorkspaceRegistration, WorkspaceRegistrationPlan, WorkspaceRegistrationOutcome, WorkspaceRegistrationInspection, WorkspaceRegistrationStatus, WorkspaceHookStateLocation, WorkspaceHookStateScope } from './options.js';
 export interface WorkspaceHook {
     owner: string;
@@ -26,6 +27,9 @@ export interface WorkspaceHookInput extends WorkspaceHookScope {
     preferences?: WorkspacePreferences;
     registration?: WorkspaceRegistration;
 }
+export type WorkspaceHookVerificationInput = WorkspaceHookScope & {
+    wanted?: Pick<WorkspaceHookInput, 'enabled' | 'hooks'>;
+};
 export interface WorkspaceHookResult {
     changed: boolean;
     shifted: boolean;
@@ -97,8 +101,9 @@ export declare function applyWorkspaceHooks(input: WorkspaceHookInput | Workspac
 type RecoveryScope = WorkspaceHookScope | WorkspaceHookBatchScope;
 export declare function inspectWorkspaceHookOwnership(input: WorkspaceHookScope): {
     owners: string[];
-    released: readonly string[];
+    released: string[];
 } | null;
+export declare function verifyWorkspaceHookOwnership(input: WorkspaceHookVerificationInput): WorkspaceHookVerification;
 export declare function inspectWorkspaceRegistration(input: WorkspaceRegistrationInspection): WorkspaceRegistrationStatus;
 export interface WorkspaceHookReconciliationEvidence {
     operationId: string;

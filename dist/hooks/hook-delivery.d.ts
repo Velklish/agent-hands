@@ -19,10 +19,19 @@ export interface ManagedHooks {
 export declare function confirmedHookIntents(spec: Pick<ManagedHooks, 'target' | 'document' | 'state'>): HookEntry[];
 export declare function inspectHookOwnership(spec: Pick<ManagedHooks, 'target' | 'document' | 'state'>): {
     owners: string[];
-    released: readonly string[];
+    released: string[];
 } | null;
-export declare function prepareHookDocument(spec: ManagedHooks): {
+export declare function prepareHookDocument(spec: ManagedHooks, document?: string | null, state?: string | null): {
+    encoding: "legacy" | "canonical";
     changes: TargetChange[];
     shifted: boolean;
-    released: readonly string[];
+    released: string[];
 };
+type HookFiles = Pick<ManagedHooks, 'target' | 'document' | 'state'>;
+export declare function verifyHookDocument(files: HookFiles, document: string | null, state: string, wanted?: readonly HookEntry[]): {
+    readonly status: "released" | "mismatch" | "verified" | "equivalent";
+    readonly encoding: "legacy" | "canonical";
+    readonly owners: string[];
+    readonly released: string[];
+};
+export {};
