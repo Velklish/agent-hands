@@ -1,13 +1,27 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { syncBuiltinESMExports } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
-import { artifactLayout } from '../dist/layout/artifacts.js';
+import { pathToFileURL } from 'node:url';
 import { removeTemporarySnapshot, sha256, switchDirectoryBinding, writeAtomic } from '../dist/layout/fs.js';
 import { Writer } from '../dist/layout/writer.js';
 import { scratch, put } from './fixtures.mjs';
-import { createOutputWriter } from 'agent-hands';
+import { artifactLayout, createOutputWriter } from 'agent-hands';
+
+const nativePublication = process.platform === 'darwin' && process.arch === 'arm64' && !!process.getBuiltinModule('node:ffi');
+const testPublication = (name, callback) => test(name, { skip: !nativePublication && 'requires macOS arm64 with node:ffi' }, callback);
+
+function confirmedStore(options) {
+  fs.mkdirSync(options.artifacts, { recursive: true });
+  const physical = fs.realpathSync(options.artifacts);
+  const { dev, ino } = fs.lstatSync(physical, { bigint: true });
+  return { ...options, trustedArtifacts: { path: physical, dev: String(dev), ino: String(ino) } };
+}
+
+const fixtureArtifactLayout = (groups, options) => artifactLayout(groups, confirmedStore(options));
 
 test('copied files keep executable bits and exclude only incidental entries', async t => {
   const dir = scratch(t), root = path.join(dir, 'out'), source = path.join(dir, 'source');
@@ -128,7 +142,7 @@ test('late failure restores executable permissions on changed and unchanged file
   }
 });
 
-test('root writer journals secure writes, owned pruning and shared alias changes through the caller', t => {
+testPublication('root writer journals secure writes, owned pruning and shared alias changes through the caller', t => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'output-writer-'));
   t.after(() => removeTemporarySnapshot(dir));
   const root = path.join(dir,'workspace');
@@ -136,7 +150,7 @@ test('root writer journals secure writes, owned pruning and shared alias changes
   const old = put(root,'retired','owned'), settings = put(root,'settings.json','previous');
   const link = path.join(root,'generated');
   const files = {retired:sha256('owned'),'settings.json':sha256('previous')};
-  const artifacts = artifactLayout(['generated'], {root:dir,artifacts:path.join(dir,'store'),renderer:1});
+  const artifacts = fixtureArtifactLayout(['generated'], {root:dir,artifacts:path.join(dir,'store'),renderer:1});
   const prepare = () => {
     const writer = createOutputWriter(root,{files},{artifacts});
     writer.stage('generated/one','artifact');
@@ -186,12 +200,12 @@ test('root writer journals secure writes, owned pruning and shared alias changes
   assert.equal(fs.readFileSync(settings,'utf8'),'edited');
 });
 
-test('shared artifacts are immutable, isolated per consumer, and bindings roll back on a late refusal', async t => {
+testPublication('shared artifacts are immutable, isolated per consumer, and bindings roll back on a late refusal', async t => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'resource-artifacts-'));
   t.after(() => removeTemporarySnapshot(dir));
   const store = path.join(dir, 'store'), a = path.join(dir, 'one'), b = path.join(dir, 'two');
   fs.mkdirSync(a); fs.mkdirSync(b);
-  const artifacts = artifactLayout(['native/skills'], { root: dir, artifacts: store, renderer: 1 });
+  const artifacts = fixtureArtifactLayout(['native/skills'], { root: dir, artifacts: store, renderer: 1 });
   const rel = 'native/skills/check/SKILL.md', config = 'settings.json';
   const prepare = (root, files, body) => {
     const writer = new Writer(root, { files }, { artifacts });
@@ -226,11 +240,11 @@ test('shared artifacts are immutable, isolated per consumer, and bindings roll b
   assert.equal(fs.readFileSync(path.join(b, rel), 'utf8'), 'old');
 });
 
-test('a shared artifact refuses manual edits, ignored foreign files and links outside its configured store', t => {
+testPublication('a shared artifact refuses manual edits, ignored foreign files and links outside its configured store', t => {
   const dir=fs.mkdtempSync(path.join(os.tmpdir(),'resource-migration-'));
   t.after(()=>removeTemporarySnapshot(dir));
   const store=path.join(dir,'store'); fs.mkdirSync(store);
-  const artifacts=artifactLayout(['native/skills'],{root:store,artifacts:path.join(store,'artifacts'),renderer:1});
+  const artifacts=fixtureArtifactLayout(['native/skills'],{root:store,artifacts:path.join(store,'artifacts'),renderer:1});
   const group='native/skills', rel=`${group}/example/SKILL.md`;
   const previous={files:{[rel]:sha256('previous')}};
   const migrate=root=>{
@@ -251,5 +265,549 @@ test('a shared artifact refuses manual edits, ignored foreign files and links ou
   fs.symlinkSync(external,path.join(linked,group),process.platform === 'win32' ? 'junction' : 'dir');
   assert.throws(()=>migrate(linked),/outside-store/);
   assert.equal(fs.readFileSync(path.join(external,'example/SKILL.md'),'utf8'),'previous');
-  assert.equal(fs.readdirSync(store).length,0);
+  assert.deepEqual(fs.readdirSync(path.join(store, 'artifacts')), []);
+});
+
+testPublication('artifact identity reproduces v0.3.0 addresses, including localeCompare ties', async t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'artifact-identity-'));
+  t.after(() => removeTemporarySnapshot(dir));
+  const groups = ['.codex/skills', '.agents/rules'];
+  const artifacts = path.join(dir, 'bundles');
+  const options = confirmedStore({ root: dir, artifacts, renderer: '0.114.0' });
+  const layout = artifactLayout(groups, options);
+  const entry = (group, rel, buf, mode = 0) => ({ rel: group + '/' + rel, buf, newHash: sha256(buf), mode });
+  const rows = [
+    entry(groups[0], 'check/run', '#!/bin/sh\n', 0o111),
+    entry(groups[0], 'check/SKILL.md', Buffer.from('skill')),
+    entry(groups[1], 'base.md', 'base'),
+    entry(groups[1], 'extra.md', 'extra'),
+  ];
+  const legacyDigests = [
+    '6e9ebc0aad30d3b93abbd292efe6f15c0736a3fd5c369c8e637156cb173cad93',
+    '6800cc6bccab29c6d47ed75cf3f346534803584d21811bc4e111d55745e4857e',
+  ];
+  assert.equal(layout.identify(groups[0], []), null);
+  assert.throws(() => layout.identify('unknown', rows), TypeError);
+  assert.throws(() => layout.identify(groups[0], [{ ...rows[0], newHash: 'wrong' }]), TypeError);
+  assert.throws(() => layout.identify(groups[0], [rows[0], rows[0]]), TypeError);
+  assert.throws(() => layout.identify(groups[0], [{ ...rows[0], rel: groups[0] + '/../escape' }]), TypeError);
+  assert.throws(() => layout.identify(groups[0], [rows[0], { ...rows[1], rel: rows[0].rel + '/child' }]), TypeError);
+  const identify = () => layout.identify(groups[0], rows);
+  assert.notDeepEqual(identify(), layout.identify(groups[0], [{ ...rows[0], mode: 0 }, ...rows.slice(1)]));
+  assert.notDeepEqual(identify(), layout.identify(groups[0], [entry(groups[0], 'check/run', 'different', 0o111), ...rows.slice(1)]));
+  assert.notDeepEqual(identify(), layout.identify(groups[0], rows.slice(1)));
+  assert.deepEqual(fs.readdirSync(artifacts), []);
+
+  const legacy = process.env.AGENT_HANDS_TEST_LEGACY_PACKAGE;
+  const publish = legacy ? (await import(pathToFileURL(legacy).href)).artifactLayout : artifactLayout;
+  const published = publish(groups, options);
+  for (const [index, group] of groups.entries()) {
+    const identity = layout.identify(group, rows);
+    assert.deepEqual(identity, { digest: legacyDigests[index], target: path.join(artifacts, legacyDigests[index]) });
+    assert.deepEqual(layout.identify(group, [...rows].reverse()), identity);
+    assert.equal(published.prepare(group, rows), identity.target);
+    const result = layout.verifyPublished(group, rows, identity.target);
+    assert.equal(result.status, 'verified');
+    result.assertCurrent();
+    assert.equal(layout.prepare(group, rows), identity.target);
+  }
+  const ties = [entry(groups[0], 'ab', 'first'), entry(groups[0], 'a\u200Db', 'second')];
+  assert.equal(ties[0].rel.localeCompare(ties[1].rel), 0);
+  const forward = published.prepare(groups[0], ties);
+  const reverse = published.prepare(groups[0], [...ties].reverse());
+  assert.notEqual(forward, reverse);
+  assert.equal(layout.identify(groups[0], ties).target, forward);
+  assert.equal(layout.identify(groups[0], [...ties].reverse()).target, reverse);
+  assert.equal(layout.verifyPublished(groups[0], ties, forward).status, 'verified');
+  assert.equal(layout.verifyPublished(groups[0], [...ties].reverse(), reverse).status, 'verified');
+  assert.deepEqual(layout.verifyPublished(groups[0], ties, reverse), { status: 'conflict', code: 'address-mismatch' });
+  const legacySpelling = [entry(groups[0], 'check//./another', 'bytes', 0o100644)];
+  const spelledTarget = published.prepare(groups[0], legacySpelling);
+  assert.equal(layout.identify(groups[0], legacySpelling).target, spelledTarget);
+  assert.equal(layout.verifyPublished(groups[0], legacySpelling, spelledTarget).status, 'verified');
+});
+
+testPublication('published verification detects missing preimages, changed bytes and modes, and foreign entries without writes', t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'artifact-verify-'));
+  t.after(() => removeTemporarySnapshot(dir));
+  const group = '.codex/skills', artifacts = path.join(dir, 'bundles');
+  const layout = fixtureArtifactLayout([group], { root: dir, artifacts, renderer: 1 });
+  const entries = [
+    { rel: group + '/check/SKILL.md', buf: 'skill', newHash: sha256('skill') },
+    { rel: group + '/check/run', buf: 'script', newHash: sha256('script'), mode: 0o100 },
+  ];
+  const { target } = layout.identify(group, entries);
+  const verify = () => layout.verifyPublished(group, entries, target);
+  const refuses = code => {
+    assert.deepEqual(verify(), { status: 'conflict', code });
+    assert.throws(() => layout.prepare(group, entries), /modified-artifact|foreign-artifact-files/);
+  };
+  const missing = verify();
+  assert.equal(missing.status, 'missing');
+  missing.assertCurrent();
+  assert.deepEqual(fs.readdirSync(artifacts), []);
+  assert.equal(layout.prepare(group, entries), target);
+  assert.throws(() => missing.assertCurrent(), /changed/);
+  const verified = verify();
+  assert.equal(verified.status, 'verified');
+  verified.assertCurrent();
+  const skill = path.join(target, 'check/SKILL.md'), run = path.join(target, 'check/run');
+  const dirMode = fs.statSync(path.dirname(skill)).mode & 0o777;
+  assert.equal(verify().status, 'verified');
+  if (process.getuid && process.getuid() !== 0) {
+    fs.chmodSync(skill, 0);
+    refuses('unreadable');
+    assert.equal(fs.lstatSync(skill).mode & 0o777, 0);
+    fs.chmodSync(skill, 0o444);
+  }
+  if (process.platform !== 'win32') {
+    fs.chmodSync(run, 0o700);
+    refuses('modified-artifact');
+    assert.equal(fs.lstatSync(run).mode & 0o777, 0o700);
+    assert.equal(fs.readFileSync(run, 'utf8'), 'script');
+    fs.chmodSync(run, 0o555);
+  }
+  fs.chmodSync(skill, 0o644);
+  fs.writeFileSync(skill, 'changed');
+  refuses('modified-artifact');
+  assert.throws(() => verified.assertCurrent(), /changed/);
+  assert.equal(fs.readFileSync(skill, 'utf8'), 'changed');
+  fs.writeFileSync(skill, 'skill');
+  fs.chmodSync(path.dirname(skill), 0o755);
+  fs.unlinkSync(run);
+  const incomplete = verify();
+  assert.equal(incomplete.status, 'incomplete');
+  assert.deepEqual(incomplete.missing, ['check/run']);
+  incomplete.assertCurrent();
+  assert.throws(() => layout.prepare(group, entries), /modified-artifact/);
+  assert.equal(fs.existsSync(run), false);
+  assert.equal(fs.readFileSync(skill, 'utf8'), 'skill');
+  if (process.platform !== 'win32') assert.equal(fs.statSync(path.dirname(skill)).mode & 0o777, 0o755);
+  const extra = put(target, 'check/extra', 'foreign');
+  refuses('foreign-artifact-files');
+  assert.equal(fs.readFileSync(extra, 'utf8'), 'foreign');
+  assert.throws(() => incomplete.assertCurrent(), /changed/);
+  fs.unlinkSync(extra);
+  const empty = path.join(target, 'check/foreign-directory');
+  fs.mkdirSync(empty);
+  refuses('foreign-artifact-files');
+  assert.deepEqual(fs.readdirSync(empty), []);
+  fs.rmdirSync(empty);
+  fs.chmodSync(path.dirname(skill), dirMode);
+});
+
+testPublication('published verification rejects substituted addresses and store links and detects replacement with identical bytes', t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'artifact-store-'));
+  t.after(() => removeTemporarySnapshot(dir));
+  const group = '.codex/skills', artifacts = path.join(dir, 'bundles');
+  const layout = fixtureArtifactLayout([group], { root: dir, artifacts, renderer: 1 });
+  const rows = [{ rel: group + '/check/file', buf: 'content', newHash: sha256('content') }];
+  const target = layout.prepare(group, rows);
+  const digest = path.basename(target);
+  const verify = (location = target) => layout.verifyPublished(group, rows, location);
+  const original = verify();
+  assert.equal(original.status, 'verified');
+  assert.equal(verify(fs.realpathSync(target)).status, 'verified');
+  assert.deepEqual(layout.verifyPublished(group, [], target), { status: 'conflict', code: 'unverifiable-identity' });
+  assert.deepEqual(verify(path.join(artifacts, 'foreign')), { status: 'conflict', code: 'address-mismatch' });
+  const external = path.join(dir, 'external');
+  const untouched = put(external, 'check/file', 'content');
+  assert.deepEqual(verify(external), { status: 'conflict', code: 'outside-store' });
+  const saved = path.join(artifacts, 'saved');
+  fs.renameSync(target, saved);
+  const linkType = process.platform === 'win32' ? 'junction' : 'dir';
+  fs.symlinkSync(external, target, linkType);
+  assert.deepEqual(verify(), { status: 'conflict', code: 'outside-store' });
+  assert.equal(fs.realpathSync(target), fs.realpathSync(external));
+  fs.unlinkSync(target);
+  fs.symlinkSync(path.join(dir, 'absent'), target, linkType);
+  assert.deepEqual(verify(), { status: 'conflict', code: 'broken-link' });
+  fs.unlinkSync(target);
+  fs.writeFileSync(target, 'unrelated');
+  assert.deepEqual(verify(), { status: 'conflict', code: 'not-directory' });
+  assert.equal(fs.readFileSync(target, 'utf8'), 'unrelated');
+  fs.unlinkSync(target);
+  fs.mkdirSync(path.join(target, 'check'), { recursive: true });
+  fs.linkSync(untouched, path.join(target, 'check/file'));
+  assert.deepEqual(verify(), { status: 'conflict', code: 'modified-artifact' });
+  assert.equal(fs.lstatSync(untouched).nlink, 2);
+  fs.unlinkSync(path.join(target, 'check/file'));
+  put(target, 'check/file', 'content');
+  assert.equal(verify().status, 'verified');
+  assert.throws(() => original.assertCurrent(), /changed/);
+  const current = verify();
+  fs.renameSync(path.join(target, 'check'), path.join(target, 'previous'));
+  fs.symlinkSync(path.join(external, 'check'), path.join(target, 'check'), linkType);
+  fs.rmSync(path.join(target, 'previous'), { recursive: true });
+  assert.deepEqual(verify(), { status: 'conflict', code: 'outside-store' });
+  assert.equal(fs.realpathSync(path.join(target, 'check')), fs.realpathSync(path.join(external, 'check')));
+  assert.throws(() => current.assertCurrent(), /changed/);
+  fs.unlinkSync(path.join(target, 'check'));
+  put(target, 'check/file', 'content');
+  const beforeStoreMove = verify();
+  assert.equal(beforeStoreMove.status, 'verified');
+  const oldStore = path.join(dir, 'saved-store');
+  fs.renameSync(artifacts, oldStore);
+  put(external, digest + '/check/file', 'content');
+  fs.symlinkSync(external, artifacts, linkType);
+  assert.deepEqual(verify(), { status: 'conflict', code: 'outside-store' });
+  assert.throws(() => beforeStoreMove.assertCurrent(), /changed/);
+  assert.equal(fs.realpathSync(artifacts), fs.realpathSync(external));
+  assert.equal(fs.readFileSync(untouched, 'utf8'), 'content');
+  assert.equal(fs.readFileSync(path.join(oldStore, 'saved/check/file'), 'utf8'), 'content');
+});
+
+testPublication('artifact commit restores the first binding when the second binding refuses', t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'artifact-bindings-'));
+  t.after(() => removeTemporarySnapshot(dir));
+  const groups = ['.codex/skills', 'generated'];
+  const root = path.join(dir, 'checkout');
+  const layout = fixtureArtifactLayout(groups, { root: dir, artifacts: path.join(dir, 'bundles'), renderer: 1 });
+  const writer = (files, bytes) => {
+    const output = createOutputWriter(root, { files }, { artifacts: layout });
+    for (const group of groups) output.stage(group + '/file', bytes);
+    output.preflight();
+    return output;
+  };
+  const before = writer({}, 'before');
+  before.apply();
+  const previous = groups.map(group => fs.readlinkSync(path.join(root, group)));
+  const pending = writer(before.files, 'after');
+  const reused = path.join(layout.prepare(groups[0], pending.staged), 'file');
+  if (process.platform !== 'win32') fs.chmodSync(reused, 0o644);
+  const blocker = put(root, 'generated.next-' + process.pid, 'user file');
+  assert.throws(() => pending.apply(), { code: 'EEXIST' });
+  for (const [index, group] of groups.entries()) {
+    assert.equal(fs.readlinkSync(path.join(root, group)), previous[index]);
+    assert.equal(fs.readFileSync(path.join(root, group, 'file'), 'utf8'), 'before');
+  }
+  assert.equal(fs.readFileSync(blocker, 'utf8'), 'user file');
+  assert.equal(fs.readFileSync(reused, 'utf8'), 'after');
+  if (process.platform !== 'win32') assert.equal(fs.lstatSync(reused).mode & 0o777, 0o644);
+});
+
+testPublication('commit checks every candidate before publication and still accepts owned legacy nested checkout links', t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'artifact-nested-'));
+  t.after(() => removeTemporarySnapshot(dir));
+  const root = path.join(dir, 'checkout'), store = path.join(dir, 'store'), artifacts = path.join(store, 'bundles');
+  const groups = ['plugin', 'generated'];
+  const nested = path.join(root, 'plugin/workspace');
+  const original = put(store, 'previous/file', 'owned');
+  fs.mkdirSync(path.dirname(nested), { recursive: true });
+  fs.symlinkSync(path.dirname(original), nested, process.platform === 'win32' ? 'junction' : 'dir');
+  const previous = fs.readlinkSync(nested);
+  const reject = (reason, location) => { throw Object.assign(new Error(reason), { location }); };
+  const layout = fixtureArtifactLayout(groups, { root: store, artifacts, renderer: 1, nestedLinks: new Set(['plugin/workspace']), reject });
+  const writer = () => {
+    const output = createOutputWriter(root, { files: { 'plugin/workspace/file': sha256('owned') } }, { artifacts: layout });
+    output.stage('plugin/workspace/file', 'replacement');
+    output.stage('generated/file', 'generated');
+    output.preflight();
+    return output;
+  };
+  const initial = writer();
+  const first = layout.identify(groups[0], initial.staged);
+  const second = layout.identify(groups[1], initial.staged);
+  const foreign = put(second.target, 'file', 'foreign');
+  assert.throws(() => initial.apply(), { message: 'modified-artifact', location: second.target });
+  assert.equal(fs.existsSync(first.target), false);
+  assert.equal(fs.existsSync(path.join(root, 'generated')), false);
+  assert.equal(fs.readlinkSync(nested), previous);
+  assert.equal(fs.realpathSync(nested), fs.realpathSync(path.dirname(original)));
+  assert.equal(fs.readFileSync(original, 'utf8'), 'owned');
+  assert.equal(fs.readFileSync(foreign, 'utf8'), 'foreign');
+  fs.unlinkSync(foreign);
+  fs.rmdirSync(second.target);
+  writer().apply();
+  assert.equal(fs.realpathSync(path.join(root, groups[0])), fs.realpathSync(first.target));
+  assert.equal(fs.realpathSync(path.join(root, groups[1])), fs.realpathSync(second.target));
+  assert.equal(fs.readFileSync(original, 'utf8'), 'owned');
+});
+
+test('a new layout refuses a substituted store parent before inspecting snapshot contents', t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'artifact-ancestor-'));
+  t.after(() => removeTemporarySnapshot(dir));
+  const group = 'generated';
+  const storeParent = path.join(dir, 'assets'), artifacts = path.join(storeParent, 'common/bundles');
+  const external = path.join(dir, 'other'), otherBundles = path.join(external, 'common/bundles');
+  const root = path.join(storeParent, 'common/legacy-store');
+  const options = confirmedStore({ root, artifacts, renderer: 1 });
+  const alias = path.join(dir, 'original-alias');
+  const linkType = process.platform === 'win32' ? 'junction' : 'dir';
+  fs.symlinkSync(storeParent, alias, linkType);
+  const aliased = { ...options, root: path.join(alias, 'common/legacy-store'), artifacts: path.join(alias, 'common/bundles') };
+  const layout = artifactLayout([group], aliased);
+  const entries = [{ rel: group + '/file', buf: 'bytes', newHash: sha256('bytes') }];
+  const { target, digest } = layout.identify(group, entries);
+  put(artifacts, digest + '/file', 'bytes');
+  const foreignFile = put(otherBundles, digest + '/file', 'bytes');
+  const checked = layout.verifyPublished(group, entries, target);
+  assert.equal(checked.status, 'verified');
+  checked.assertCurrent();
+  const moved = path.join(dir, 'previous');
+  fs.renameSync(storeParent, moved);
+  fs.symlinkSync(external, storeParent, linkType);
+  const fresh = artifactLayout([group], aliased);
+  const open = fs.openSync, list = fs.readdirSync, stage = fs.mkdtempSync;
+  const accesses = [];
+  const guard = run => (file, ...args) => {
+    if (typeof file === 'string' && (file.startsWith(dir + path.sep) || file.startsWith(fs.realpathSync(dir) + path.sep))) {
+      accesses.push(file);
+      throw new Error('test stopped content access');
+    }
+    return run(file, ...args);
+  };
+  Object.assign(fs, { openSync: guard(open), readdirSync: guard(list), mkdtempSync: guard(stage) });
+  syncBuiltinESMExports();
+  try {
+    assert.deepEqual(fresh.verifyPublished(group, entries, target), { status: 'conflict', code: 'outside-store' });
+    assert.throws(() => fresh.prepare(group, entries), /outside-store/);
+    assert.throws(() => checked.assertCurrent(), /changed/);
+    const staged = [{ ...entries[0], mode: null }];
+    assert.throws(() => fresh.commit(path.join(dir, 'checkout'), staged, { files: {} }), /outside-store/);
+    assert.deepEqual(accesses, []);
+  } finally {
+    Object.assign(fs, { openSync: open, readdirSync: list, mkdtempSync: stage });
+    syncBuiltinESMExports();
+  }
+  assert.equal(fs.readFileSync(foreignFile, 'utf8'), 'bytes');
+  assert.equal(fs.readFileSync(path.join(moved, 'common/bundles', digest, 'file'), 'utf8'), 'bytes');
+  fs.unlinkSync(storeParent);
+  put(artifacts, digest + '/file', 'bytes');
+  assert.deepEqual(fresh.verifyPublished(group, entries, target), { status: 'conflict', code: 'outside-store' });
+});
+
+testPublication('published verification accepts the relative address returned by the layout', t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'artifact-relative-'));
+  t.after(() => removeTemporarySnapshot(dir));
+  const checkout = path.join(dir, 'checkout');
+  fs.mkdirSync(checkout);
+  const previous = process.cwd();
+  process.chdir(checkout);
+  try {
+    const layout = fixtureArtifactLayout(['generated'], { root: dir, artifacts: '../bundles', renderer: 1 });
+    const entries = [{ rel: 'generated/file', buf: 'test', newHash: sha256('test') }];
+    const identity = layout.identify('generated', entries);
+    assert.equal(identity.target, path.join('..', 'bundles', identity.digest));
+    assert.equal(layout.prepare('generated', entries), identity.target);
+    const verified = layout.verifyPublished('generated', entries, identity.target);
+    assert.equal(verified.status, 'verified');
+    verified.assertCurrent();
+    assert.equal(layout.verifyPublished('generated', entries, path.resolve(identity.target)).status, 'verified');
+    const writer = createOutputWriter(path.resolve('consumer'), { files: {} }, { artifacts: layout });
+    writer.stage('generated/file', 'test');
+    writer.preflight();
+    writer.apply();
+    assert.equal(fs.realpathSync('consumer/generated'), fs.realpathSync(identity.target));
+  } finally { process.chdir(previous); }
+});
+
+testPublication('commit rechecks each snapshot after an earlier caller binding', t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'artifact-bind-preimage-'));
+  t.after(() => removeTemporarySnapshot(dir));
+  const groups = ['first', 'second'];
+  const root = path.join(dir, 'checkout');
+  const layout = fixtureArtifactLayout(groups, { root: dir, artifacts: path.join(dir, 'store'), renderer: 1 });
+  const output = (bytes, files = {}) => {
+    const writer = createOutputWriter(root, { files }, { artifacts: layout });
+    for (const group of groups) writer.stage(group + '/file', bytes);
+    writer.preflight();
+    return writer;
+  };
+  const previous = output('before');
+  previous.apply();
+  const pending = output('after', previous.files);
+  const secondFile = path.join(layout.prepare('second', pending.staged), 'file');
+  const bindings = groups.map(group => path.join(root, group));
+  const links = bindings.map(binding => fs.readlinkSync(binding));
+  const changes = [];
+  const seen = [];
+  try {
+    assert.throws(() => pending.apply(undefined, undefined, {
+      write() { assert.fail('unexpected output write'); },
+      remove() { assert.fail('unexpected output removal'); },
+      bind(destination, target) {
+        seen.push(destination);
+        changes.push(switchDirectoryBinding(destination, target, { hadOld: true }));
+        if (destination === bindings[0]) {
+          fs.chmodSync(secondFile, 0o644);
+          fs.writeFileSync(secondFile, 'caller changed the snapshot');
+        }
+      },
+    }), /modified-artifact|published artifact changed/);
+    assert.deepEqual(seen, [bindings[0]]);
+  } finally {
+    for (const change of changes.reverse()) change.rollback();
+  }
+  assert.deepEqual(bindings.map(binding => fs.readlinkSync(binding)), links);
+  assert.equal(fs.readFileSync(path.join(bindings[0], 'file'), 'utf8'), 'before');
+  assert.equal(fs.readFileSync(path.join(bindings[1], 'file'), 'utf8'), 'before');
+  assert.equal(fs.readFileSync(secondFile, 'utf8'), 'caller changed the snapshot');
+});
+
+testPublication('publication preserves an incomplete snapshot observed after staging starts', t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'artifact-incomplete-'));
+  t.after(() => removeTemporarySnapshot(dir));
+  const layout = fixtureArtifactLayout(['generated'], { root: dir, artifacts: path.join(dir, 'store'), renderer: 1 });
+  const entries = [{ rel: 'generated/file', buf: 'test', newHash: sha256('test') }];
+  const { target } = layout.identify('generated', entries);
+  const ffi = process.getBuiltinModule('node:ffi');
+  const dlopen = ffi.dlopen;
+  let inode;
+  let created = false;
+  ffi.dlopen = (...args) => {
+    const handle = dlopen(...args);
+    return {
+      lib: handle.lib,
+      functions: {
+        ...handle.functions,
+        mkdirat(...mkdirArgs) {
+          const result = handle.functions.mkdirat(...mkdirArgs);
+          if (result === 0 && !created) {
+            created = true;
+            fs.mkdirSync(target);
+            inode = fs.lstatSync(target, { bigint: true }).ino;
+          }
+          return result;
+        },
+      },
+    };
+  };
+  try {
+    assert.throws(() => layout.prepare('generated', entries), /modified-artifact/);
+  } finally {
+    ffi.dlopen = dlopen;
+  }
+  assert.equal(fs.lstatSync(target, { bigint: true }).ino, inode);
+  assert.deepEqual(fs.readdirSync(target), []);
+  assert.equal(layout.verifyPublished('generated', entries, target).status, 'incomplete');
+});
+
+testPublication('exclusive publication preserves an address occupied immediately before the native rename', t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'artifact-exclusive-'));
+  t.after(() => removeTemporarySnapshot(dir));
+  const group = 'generated';
+  const entries = [{ rel: group + '/file', buf: 'test', newHash: sha256('test') }];
+  const ffi = process.getBuiltinModule('node:ffi');
+  const dlopen = ffi.dlopen;
+  for (const complete of [false, true]) {
+    const artifacts = path.join(dir, String(complete));
+    const layout = fixtureArtifactLayout([group], { root: dir, artifacts, renderer: 1 });
+    const { target } = layout.identify(group, entries);
+    let occupied;
+    let nativeResult;
+    ffi.dlopen = (...args) => {
+      const handle = dlopen(...args);
+      return {
+        lib: handle.lib,
+        functions: {
+          ...handle.functions,
+          renameatx_np(...renameArgs) {
+            assert.equal(fs.existsSync(target), false);
+            fs.mkdirSync(target);
+            if (complete) put(target, 'file', 'test');
+            occupied = fs.lstatSync(target, { bigint: true });
+            nativeResult = handle.functions.renameatx_np(...renameArgs);
+            return nativeResult;
+          },
+        },
+      };
+    };
+    try {
+      if (complete) assert.equal(layout.prepare(group, entries), target);
+      else assert.throws(() => layout.prepare(group, entries), /modified-artifact/);
+    } finally { ffi.dlopen = dlopen; }
+    assert.equal(nativeResult, -1);
+    const after = fs.lstatSync(target, { bigint: true });
+    assert.deepEqual([after.dev, after.ino, after.mode], [occupied.dev, occupied.ino, occupied.mode]);
+    assert.deepEqual(fs.readdirSync(artifacts), [path.basename(target)]);
+    assert.deepEqual(fs.readdirSync(target), complete ? ['file'] : []);
+    assert.equal(layout.verifyPublished(group, entries, target).status, complete ? 'verified' : 'incomplete');
+  }
+});
+
+test('unsupported publication refuses before staging and still verifies and reuses an existing snapshot', t => {
+  const dir = scratch(t);
+  const options = confirmedStore({ root: dir, artifacts: path.join(dir, 'bundles'), renderer: 1 });
+  const flags = process.allowedNodeEnvironmentFlags.has('--no-experimental-ffi') ? ['--no-experimental-ffi'] : [];
+  execFileSync(process.execPath, [...flags, '--input-type=module', '-e', `
+    import assert from 'node:assert/strict';
+    import fs from 'node:fs';
+    import { createHash } from 'node:crypto';
+    import path from 'node:path';
+    import { artifactLayout } from 'agent-hands';
+    const options = JSON.parse(process.argv[1]);
+    const group = 'generated';
+    const entries = [{ rel: group + '/file', buf: 'test', newHash: createHash('sha256').update('test').digest('hex') }];
+    assert.throws(() => artifactLayout([group], { ...options, trustedArtifacts: undefined }), TypeError);
+    const layout = artifactLayout([group], options);
+    const { target } = layout.identify(group, entries);
+    let stages = 0;
+    const mkdtemp = fs.mkdtempSync;
+    fs.mkdtempSync = () => { stages++; throw new Error('unexpected staging'); };
+    const { syncBuiltinESMExports } = await import('node:module');
+    syncBuiltinESMExports();
+    try {
+      assert.throws(() => layout.prepare(group, entries), /atomic artifact publication is unavailable/);
+      assert.deepEqual(fs.readdirSync(options.artifacts), []);
+      assert.equal(stages, 0);
+    } finally {
+      fs.mkdtempSync = mkdtemp;
+      syncBuiltinESMExports();
+    }
+    fs.mkdirSync(target);
+    fs.writeFileSync(path.join(target, 'file'), 'test');
+    assert.equal(layout.verifyPublished(group, entries, target).status, 'verified');
+    assert.equal(layout.prepare(group, entries), target);
+  `, JSON.stringify(options)], { stdio: 'pipe' });
+});
+
+testPublication('separate root and artifacts validate published bindings across applies and reuse without FFI', t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'artifact-separate-'));
+  t.after(() => removeTemporarySnapshot(dir));
+  const storeRoot = path.join(dir, 'legacy-root');
+  const artifacts = path.join(dir, 'separate-artifacts');
+  const checkout = path.join(dir, 'checkout');
+  fs.mkdirSync(storeRoot);
+  fs.mkdirSync(checkout);
+  const group = 'native/skills';
+  const rel = `${group}/check/SKILL.md`;
+  const options = confirmedStore({ root: storeRoot, artifacts, renderer: 1 });
+  const layout = artifactLayout([group], options);
+
+  const first = new Writer(checkout, { files: {} }, { artifacts: layout });
+  first.stage(rel, 'v1');
+  first.apply();
+  const firstTarget = fs.realpathSync(path.join(checkout, group));
+  assert.equal(path.dirname(firstTarget), options.trustedArtifacts.path);
+
+  const second = new Writer(checkout, { files: first.files }, { artifacts: layout });
+  second.stage(rel, 'v2');
+  second.apply();
+  const secondTarget = fs.realpathSync(path.join(checkout, group));
+  assert.notEqual(secondTarget, firstTarget);
+  assert.equal(fs.readFileSync(path.join(checkout, rel), 'utf8'), 'v2');
+  assert.equal(fs.readdirSync(artifacts).some(name => name.startsWith('.artifact-')), false);
+
+  const flags = process.allowedNodeEnvironmentFlags.has('--no-experimental-ffi') ? ['--no-experimental-ffi'] : [];
+  execFileSync(process.execPath, [...flags, '--input-type=module', '-e', `
+    import assert from 'node:assert/strict';
+    import fs from 'node:fs';
+    import path from 'node:path';
+    import { artifactLayout, createOutputWriter } from 'agent-hands';
+    const [checkout, rel, group, files, options] = JSON.parse(process.argv[1]);
+    const layout = artifactLayout([group], options);
+    const revert = createOutputWriter(checkout, { files }, { artifacts: layout });
+    revert.stage(rel, 'v1');
+    revert.apply();
+    assert.equal(fs.readFileSync(path.join(checkout, rel), 'utf8'), 'v1');
+  `, JSON.stringify([checkout, rel, group, second.files, options])], { stdio: 'pipe' });
+
+  const rogue = path.join(dir, 'outside', path.basename(firstTarget));
+  put(rogue, 'check/SKILL.md', 'v1');
+  fs.unlinkSync(path.join(checkout, group));
+  fs.symlinkSync(rogue, path.join(checkout, group), process.platform === 'win32' ? 'junction' : 'dir');
+  const rejected = new Writer(checkout, { files: first.files }, { artifacts: layout });
+  rejected.stage(rel, 'v2');
+  assert.throws(() => rejected.apply(), /outside-store/);
 });

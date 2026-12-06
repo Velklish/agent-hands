@@ -1,17 +1,68 @@
 import {
-  existsSync, lstatSync, readFileSync, readdirSync, realpathSync, mkdirSync, mkdtempSync,
-  writeFileSync, chmodSync, renameSync, rmdirSync,
+  closeSync, constants, existsSync, fchmodSync, fstatSync, lstatSync, openSync, readFileSync, readdirSync,
+  realpathSync, writeFileSync, rmdirSync, type BigIntStats,
 } from 'node:fs';
 import path from 'node:path';
-import { sha256, toPosix, isInside, isInnerRelPath, switchDirectoryBinding, sealSnapshot, removeTemporarySnapshot } from './fs.js';
-import type { Artifacts, OutputMutations, Ownership } from './writer.js';
+import { randomUUID } from 'node:crypto';
+import { isDeepStrictEqual } from 'node:util';
+import { sha256, toPosix, isInside, isInnerRelPath, switchDirectoryBinding } from './fs.js';
+import { artifactDirectoryAccess, type ArtifactDirectoryAccess } from './artifact-directory.js';
+import type { Artifacts, OutputMutations, Ownership, Staged } from './writer.js';
 
-interface LayoutEntry { rel: string; newHash: string; mode?: number | null; buf: Buffer | string }
-type Reason = 'broken-link' | 'outside-store' | 'not-directory' | 'foreign-files' | 'modified-artifact' | 'foreign-artifact-files';
-interface Store {
-  root: string; artifacts: string; renderer: unknown; nestedLinks?: ReadonlySet<string>;
-  reject: (reason: Reason, location: string, files?: string[]) => never;
+export type LayoutArtifactEntry = Pick<Staged, 'rel' | 'newHash'> & {
+  buf: Staged['buf'] | string;
+  mode?: Staged['mode'];
+};
+export interface LayoutArtifactIdentity {
+  readonly digest: string;
+  readonly target: string;
 }
+type VerificationConflict = {
+  status: 'conflict';
+  code: 'address-mismatch' | 'outside-store' | 'broken-link' | 'not-directory'
+    | 'modified-artifact' | 'foreign-artifact-files' | 'unreadable' | 'unverifiable-identity';
+};
+export type LayoutArtifactVerification =
+  | { status: 'verified'; identity: LayoutArtifactIdentity; assertCurrent(): void }
+  | { status: 'missing'; identity: LayoutArtifactIdentity; assertCurrent(): void }
+  | { status: 'incomplete'; identity: LayoutArtifactIdentity; missing: readonly string[]; assertCurrent(): void }
+  | VerificationConflict;
+export type LayoutArtifactRejection = 'broken-link' | 'outside-store' | 'not-directory'
+  | 'foreign-files' | 'modified-artifact' | 'foreign-artifact-files';
+export interface LayoutArtifactStoreIdentity {
+  readonly path: string;
+  readonly dev: string;
+  readonly ino: string;
+}
+export interface LayoutArtifactStore {
+  root: string; artifacts: string; renderer: unknown; nestedLinks?: ReadonlySet<string>;
+  trustedArtifacts: LayoutArtifactStoreIdentity;
+  reject?: (reason: LayoutArtifactRejection, location: string, files?: string[]) => never;
+}
+export interface ArtifactLayout extends Artifacts {
+  prepare(group: string, entries: readonly LayoutArtifactEntry[]): string | null;
+  identify(group: string, entries: readonly LayoutArtifactEntry[]): LayoutArtifactIdentity | null;
+  verifyPublished(group: string, entries: readonly LayoutArtifactEntry[], target: string): LayoutArtifactVerification;
+}
+type Store = LayoutArtifactStore & Required<Pick<LayoutArtifactStore, 'reject'>>;
+type Row = [rel: string, hash: string, mode: number];
+type PlannedArtifact = { identity: LayoutArtifactIdentity; entries: LayoutArtifactEntry[]; rows: Row[]; parents: Set<string> };
+type StorePath = { location: string; trusted: LayoutArtifactStoreIdentity };
+type StoreDirectory = { location: string; id: string };
+type PublishedArtifact = { target: string; absoluteTarget: string; assertCurrent(): void };
+type Inspection = VerificationConflict
+  | { status: 'missing'; scope: StoreDirectory }
+  | { status: 'verified' | 'incomplete'; scope: StoreDirectory; preimages: Map<string, string>; missing: string[] };
+type ConflictCode = VerificationConflict['code'];
+
+const conflict = (code: ConflictCode): VerificationConflict => ({ status: 'conflict', code });
+const errno = (error: unknown) => (error as NodeJS.ErrnoException).code;
+const stats = { bigint: true, throwIfNoEntry: false } as const;
+const entryId = (stat: BigIntStats) => `${stat.dev}:${stat.ino}`;
+const preimage = (stat: BigIntStats) => `${entryId(stat)}:${stat.mode}:${stat.size}:${stat.nlink}:${stat.mtimeNs}:${stat.ctimeNs}`;
+const sameEntry = (actual: BigIntStats | string | undefined, before: BigIntStats) =>
+  !!actual && typeof actual !== 'string' && preimage(actual) === preimage(before);
+const execBits = 0o111;
 
 function filesIn(dir: string, prefix = ''): string[] {
   return readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
@@ -27,6 +78,10 @@ function validateOld(root: string, group: string, old: Ownership, store: Store) 
   try { stat = lstatSync(dir); } catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false; throw error; }
   if (stat.isSymbolicLink()) {
     if (!existsSync(dir)) store.reject('broken-link', group);
+    const target = realpathSync(dir);
+    if (path.relative(path.dirname(target), store.trustedArtifacts.path) === '' && /^[a-f0-9]{64}$/.test(path.basename(target))) {
+      return validatePublishedBinding(target, group, old, store);
+    }
     if (!isInside(store.root, dir)) store.reject('outside-store', group);
   } else if (!stat.isDirectory()) store.reject('not-directory', group);
   const files = filesIn(dir).flatMap((rel) => {
@@ -43,56 +98,475 @@ function validateOld(root: string, group: string, old: Ownership, store: Store) 
   return true;
 }
 
-function publish(entries: LayoutEntry[], group: string, store: Store): string {
-  if (entries.some(entry => !isInnerRelPath(entry.rel) || sha256(entry.buf) !== entry.newHash))
-    throw new Error(`Invalid staged artifact: ${group}`);
-  const rows: [string, string, number][] = entries.map((entry) => [entry.rel.slice(group.length + 1), entry.newHash, entry.mode ?? 0]);
-  const digest = sha256(JSON.stringify([store.renderer, rows]));
-  const root = store.artifacts;
-  const dir = path.join(root, digest);
-  if (existsSync(dir)) {
-    for (const [rel, hash, mode] of rows) {
-      const file = path.join(dir, rel);
-      if (!existsSync(file) || !lstatSync(file).isFile() || sha256(readFileSync(file)) !== hash
-        || (process.platform !== 'win32' && (lstatSync(file).mode & 0o111) !== (mode ? 0o111 : 0))) {
-        store.reject('modified-artifact', dir);
-      }
-    }
-    if (filesIn(dir).length !== rows.length) store.reject('foreign-artifact-files', dir);
-    sealSnapshot(dir);
-    return dir;
-  }
-  mkdirSync(root, { recursive: true });
-  const temporary = mkdtempSync(path.join(root, '.artifact-'));
-  try {
-    for (const entry of entries) {
-      const file = path.join(temporary, entry.rel.slice(group.length + 1));
-      mkdirSync(path.dirname(file), { recursive: true });
-      writeFileSync(file, entry.buf);
-      if (entry.mode && process.platform !== 'win32') chmodSync(file, lstatSync(file).mode | entry.mode);
-    }
-    sealSnapshot(temporary);
-    try { renameSync(temporary, dir); }
-    catch (error) { if (!existsSync(dir)) throw error; return publish(entries, group, store); }
-    return dir;
-  } finally { removeTemporarySnapshot(temporary); }
+function planArtifact(group: string, entries: readonly LayoutArtifactEntry[], select: Artifacts['group'],
+  store: LayoutArtifactStore): PlannedArtifact | null {
+  const selected = entries.filter(entry => {
+    if (typeof entry?.rel !== 'string') throw new TypeError(`Invalid staged artifact: ${group}`);
+    return select(entry.rel) === group;
+  }).sort((a, b) => a.rel.localeCompare(b.rel));
+  if (!selected.length) return null;
+  const files = new Set<string>();
+  const parents = new Set<string>();
+  const rows: Row[] = selected.map(({ rel, newHash, mode, buf }) => {
+    const relative = rel.slice(group.length + 1);
+    const name = path.posix.normalize('/' + toPosix(relative)).slice(1);
+    if (!isInnerRelPath(rel) || /\0/.test(relative) || !name || name.endsWith('/')
+      || (process.platform === 'win32' && relative.includes(':')) || files.has(name)
+      || (mode != null && (!Number.isSafeInteger(mode) || mode < 0))
+      || (typeof buf !== 'string' && !Buffer.isBuffer(buf)) || sha256(buf) !== newHash)
+      throw new TypeError(`Invalid staged artifact: ${group}`);
+    files.add(name);
+    for (let parent = path.posix.dirname(name); parent !== '.'; parent = path.posix.dirname(parent)) parents.add(parent);
+    return [name, newHash, mode ?? 0];
+  });
+  if (rows.some(([name]) => parents.has(name))) throw new TypeError(`Invalid staged artifact: ${group}`);
+  // The digest keeps the original relative spelling and stable localeCompare order from v0.3.0.
+  const digest = sha256(JSON.stringify([store.renderer, selected.map(({ rel, newHash, mode }) => [
+    rel.slice(group.length + 1), newHash, mode ?? 0,
+  ])]));
+  return { identity: Object.freeze({ digest, target: path.join(store.artifacts, digest) }), entries: selected, rows, parents };
 }
 
-export function artifactLayout(groups: readonly string[], store: Omit<Store, 'reject'> & { reject?: Store['reject'] }): Artifacts & {
-  prepare(group: string, entries: readonly LayoutEntry[]): string | null;
-} {
+function storePath(store: LayoutArtifactStore): StorePath {
+  return { location: path.resolve(store.artifacts), trusted: store.trustedArtifacts };
+}
+
+function locateStore({ location, trusted }: StorePath): StoreDirectory | VerificationConflict {
+  try {
+    const physical = realpathSync(location);
+    if (path.relative(physical, trusted.path) !== '') return conflict('outside-store');
+    const directory = lstatSync(trusted.path, stats);
+    const id = `${trusted.dev}:${trusted.ino}`;
+    if (!directory?.isDirectory() || entryId(directory) !== id) return conflict('outside-store');
+    return { location: trusted.path, id };
+  } catch (error) {
+    if (errno(error) === 'ELOOP') return conflict('broken-link');
+    if (errno(error) === 'ENOENT' || errno(error) === 'ENOTDIR') return conflict('outside-store');
+    return conflict('unreadable');
+  }
+}
+
+function inside(directory: string, file: string) {
+  const relative = path.relative(directory, file);
+  return relative !== '' && !path.isAbsolute(relative) && relative !== '..' && !relative.startsWith(`..${path.sep}`);
+}
+
+function linkTarget(file: string): string | VerificationConflict {
+  try { return realpathSync(file); }
+  catch (error) {
+    if (['ELOOP', 'ENOENT', 'ENOTDIR'].includes(errno(error) ?? '')) return conflict('broken-link');
+    throw error;
+  }
+}
+
+function linkConflict(target: string, parent: string, scope: StoreDirectory): ConflictCode {
+  const resolved = linkTarget(path.resolve(parent, target));
+  if (typeof resolved !== 'string') return resolved.code;
+  return inside(scope.location, resolved) ? 'modified-artifact' : 'outside-store';
+}
+
+function withDirectory<T>(access: ArtifactDirectoryAccess, parent: number, name: string, before: BigIntStats,
+  run: (fd: number) => T): T {
+  const fd = access.openDirectory(parent, name);
+  try {
+    if (preimage(fstatSync(fd, { bigint: true })) !== preimage(before))
+      throw new Error('Artifact directory changed while opening');
+    return run(fd);
+  } finally { closeSync(fd); }
+}
+
+function matchesHash(access: ArtifactDirectoryAccess, parent: number, name: string, before: BigIntStats, hash: unknown) {
+  if (!before.isFile() || before.nlink !== 1n) return false;
+  const fd = access.openFile(parent, name);
+  try {
+    return preimage(fstatSync(fd, { bigint: true })) === preimage(before)
+      && sha256(readFileSync(fd)) === hash
+      && preimage(fstatSync(fd, { bigint: true })) === preimage(before)
+      && sameEntry(access.entry(parent, name), before);
+  } finally { closeSync(fd); }
+}
+
+function matchesFileByPath(file: string, before: BigIntStats, hash: unknown, modeSpec?: [rel: string, mode: number]) {
+  if (!before.isFile() || before.nlink !== 1n) return false;
+  if (path.relative(file, realpathSync(file)) !== '') return false;
+  if (modeSpec && process.platform !== 'win32') {
+    const [rel, mode] = modeSpec;
+    // Publication seals execute bits except under .git, which retains its staged mode.
+    const expected = rel.split('/').includes('.git') ? mode & execBits : (mode & execBits) ? execBits : 0;
+    if ((Number(before.mode) & execBits) !== expected) return false;
+  }
+  const flags = process.platform === 'win32' ? constants.O_RDONLY : constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK;
+  const fd = openSync(file, flags);
+  try {
+    return preimage(fstatSync(fd, { bigint: true })) === preimage(before)
+      && sha256(readFileSync(fd)) === hash
+      && preimage(fstatSync(fd, { bigint: true })) === preimage(before)
+      && preimage(lstatSync(file, { bigint: true })) === preimage(before);
+  } finally { closeSync(fd); }
+}
+
+function inspectContentsByPath(plan: PlannedArtifact, physical: string, entry: BigIntStats, scope: StoreDirectory): Inspection {
+  if (entry.isSymbolicLink()) return conflict(linkConflict(entry.isSymbolicLink() ? physical : physical, path.dirname(physical), scope));
+  if (!entry.isDirectory()) return conflict('not-directory');
+  const pending = new Map(plan.rows.map(row => [row[0], row]));
+  const preimages = new Map<string, string>();
+  const visit = (dir: string, parent: string, before: BigIntStats): ConflictCode | undefined => {
+    if (path.relative(dir, realpathSync(dir)) !== '') return 'outside-store';
+    preimages.set(parent, preimage(before));
+    for (const name of readdirSync(dir).sort()) {
+      const rel = parent ? `${parent}/${name}` : name;
+      const file = path.join(dir, name);
+      const current = lstatSync(file, { bigint: true });
+      const row = pending.get(rel);
+      if (!row && !plan.parents.has(rel)) return 'foreign-artifact-files';
+      if (current.isSymbolicLink()) return linkConflict(file, dir, scope);
+      if (row) {
+        if (!matchesFileByPath(file, current, row[1], [rel, row[2]])) return 'modified-artifact';
+        preimages.set(rel, preimage(current));
+        pending.delete(rel);
+      } else {
+        if (!current.isDirectory()) return 'modified-artifact';
+        const issue = visit(file, rel, current);
+        if (issue) return issue;
+      }
+    }
+    if (preimage(lstatSync(dir, { bigint: true })) !== preimage(before)) return 'unverifiable-identity';
+  };
+  const issue = visit(physical, '', entry);
+  if (issue) return conflict(issue);
+  const missing = [...pending.keys()];
+  return { status: missing.length ? 'incomplete' : 'verified', scope, preimages, missing };
+}
+
+function inspectContents(plan: PlannedArtifact, access: ArtifactDirectoryAccess, storeFd: number,
+  snapshotName: string, entry: BigIntStats | string, scope: StoreDirectory): Inspection {
+  if (typeof entry === 'string') return conflict(linkConflict(entry, scope.location, scope));
+  if (!entry.isDirectory()) return conflict('not-directory');
+  const pending = new Map(plan.rows.map(row => [row[0], row]));
+  const preimages = new Map<string, string>();
+  const visit = (dir: number, parent: string, before: BigIntStats): ConflictCode | undefined => {
+    preimages.set(parent, preimage(before));
+    for (const name of access.names(dir)) {
+      const rel = parent ? `${parent}/${name}` : name;
+      const row = pending.get(rel);
+      if (!row && !plan.parents.has(rel)) return 'foreign-artifact-files';
+      const current = access.entry(dir, name);
+      if (!current) return 'unverifiable-identity';
+      if (typeof current === 'string') return linkConflict(current, path.join(scope.location, snapshotName, parent), scope);
+      if (row) {
+        const [rel, hash, mode] = row;
+        if (process.platform !== 'win32') {
+          // Publication seals execute bits except under .git, which retains its staged mode.
+          const expected = rel.split('/').includes('.git') ? mode & execBits : (mode & execBits) ? execBits : 0;
+          if ((Number(current.mode) & execBits) !== expected) return 'modified-artifact';
+        }
+        if (!matchesHash(access, dir, name, current, hash))
+          return 'modified-artifact';
+        preimages.set(rel, preimage(current));
+        pending.delete(rel);
+      } else {
+        if (!current.isDirectory()) return 'modified-artifact';
+        const issue = withDirectory(access, dir, name, current, child => visit(child, rel, current));
+        if (issue) return issue;
+        if (!sameEntry(access.entry(dir, name), current)) return 'unverifiable-identity';
+      }
+    }
+    if (preimage(fstatSync(dir, { bigint: true })) !== preimage(before)) return 'unverifiable-identity';
+  };
+  const issue = withDirectory(access, storeFd, snapshotName, entry, snapshot => visit(snapshot, '', entry));
+  if (issue) return conflict(issue);
+  if (!sameEntry(access.entry(storeFd, snapshotName), entry)) return conflict('unverifiable-identity');
+  const missing = [...pending.keys()];
+  return { status: missing.length ? 'incomplete' : 'verified', scope, preimages, missing };
+}
+
+function openStore(scope: StoreDirectory, paths: StorePath) {
+  const fd = openSync(scope.location, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW);
+  try {
+    if (entryId(fstatSync(fd, { bigint: true })) === scope.id && isDeepStrictEqual(locateStore(paths), scope))
+      return fd;
+    throw new Error('Artifact store changed while opening');
+  } catch (error) {
+    closeSync(fd);
+    throw error;
+  }
+}
+
+function inspectSnapshot(plan: PlannedArtifact, access: ArtifactDirectoryAccess, fd: number, scope: StoreDirectory): Inspection {
+  const entry = access.entry(fd, plan.identity.digest);
+  return entry ? inspectContents(plan, access, fd, plan.identity.digest, entry, scope) : { status: 'missing', scope };
+}
+
+function inspect(plan: PlannedArtifact, target: string, store: StorePath): Inspection {
+  try {
+    const scope = locateStore(store);
+    if ('status' in scope) return scope;
+    const physical = path.join(scope.location, plan.identity.digest);
+    const expected = path.join(store.location, plan.identity.digest);
+    if (target !== expected && target !== physical)
+      return conflict(inside(store.location, target) || inside(scope.location, target) ? 'address-mismatch' : 'outside-store');
+    const access = artifactDirectoryAccess();
+    if (!access) {
+      const entry = lstatSync(physical, stats);
+      const result: Inspection = entry ? inspectContentsByPath(plan, physical, entry, scope) : { status: 'missing', scope };
+      return isDeepStrictEqual(locateStore(store), scope) ? result : conflict('outside-store');
+    }
+    try {
+      const fd = openStore(scope, store);
+      try {
+        const result = inspectSnapshot(plan, access, fd, scope);
+        return isDeepStrictEqual(locateStore(store), scope) ? result : conflict('outside-store');
+      } finally { closeSync(fd); }
+    } finally { access.close(); }
+  } catch (error) {
+    if (errno(error) === 'ELOOP') return conflict('broken-link');
+    if (errno(error) === 'ENOTDIR') return conflict('not-directory');
+    return conflict('unreadable');
+  }
+}
+
+function validatePublishedBinding(target: string, group: string, old: Ownership, store: Store): true {
+  const paths = storePath(store);
+  const scope = locateStore(paths);
+  if ('status' in scope) return rejectPublication(store, scope, group);
+  const access = artifactDirectoryAccess();
+  if (!access) {
+    const entry = lstatSync(target, stats);
+    if (!entry?.isDirectory() || path.relative(target, realpathSync(target)) !== '')
+      return store.reject('modified-artifact', group);
+    const changed: string[] = [];
+    const visit = (dir: string, prefix: string, before: BigIntStats) => {
+      if (path.relative(dir, realpathSync(dir)) !== '') store.reject('outside-store', group);
+      for (const child of readdirSync(dir).sort()) {
+        const rel = prefix ? `${prefix}/${child}` : child;
+        const file = path.join(dir, child);
+        const stat = lstatSync(file, { bigint: true });
+        if (stat.isDirectory()) visit(file, rel, stat);
+        else if (stat.isSymbolicLink() || !matchesFileByPath(file, stat, old.files[`${group}/${rel}`])) changed.push(rel);
+      }
+      if (preimage(lstatSync(dir, { bigint: true })) !== preimage(before)) store.reject('modified-artifact', group);
+    };
+    visit(target, '', entry);
+    if (!isDeepStrictEqual(locateStore(paths), scope)) return store.reject('outside-store', group);
+    if (changed.length) store.reject('foreign-files', group, changed);
+    return true;
+  }
+  try {
+    const fd = openStore(scope, paths);
+    try {
+      const name = path.basename(target);
+      const entry = access.entry(fd, name);
+      if (!entry || typeof entry === 'string' || !entry.isDirectory()) return store.reject('modified-artifact', group);
+      const changed: string[] = [];
+      const visit = (dir: number, prefix: string, before: BigIntStats) => {
+        for (const child of access.names(dir)) {
+          const rel = prefix ? `${prefix}/${child}` : child;
+          const entry = access.entry(dir, child);
+          if (entry && typeof entry !== 'string' && entry.isDirectory()) {
+            withDirectory(access, dir, child, entry, fd => visit(fd, rel, entry));
+            if (!sameEntry(access.entry(dir, child), entry)) store.reject('modified-artifact', group);
+          } else if (!entry || typeof entry === 'string' || !matchesHash(access, dir, child, entry, old.files[`${group}/${rel}`])) {
+            changed.push(rel);
+          }
+        }
+        if (preimage(fstatSync(dir, { bigint: true })) !== preimage(before)) store.reject('modified-artifact', group);
+      };
+      withDirectory(access, fd, name, entry, dir => visit(dir, '', entry));
+      if (!sameEntry(access.entry(fd, name), entry) || !isDeepStrictEqual(locateStore(paths), scope))
+        return store.reject('modified-artifact', group);
+      if (changed.length) store.reject('foreign-files', group, changed);
+      return true;
+    } finally { closeSync(fd); }
+  } finally { access.close(); }
+}
+
+function rejectPublication(store: Store, result: VerificationConflict, target: string): never {
+  switch (result.code) {
+    case 'broken-link': case 'outside-store': case 'not-directory': case 'foreign-artifact-files':
+      return store.reject(result.code, target);
+    default: return store.reject('modified-artifact', target);
+  }
+}
+
+function checkPublication(plan: PlannedArtifact, store: Store, paths: StorePath) {
+  const result = inspect(plan, path.join(paths.location, plan.identity.digest), paths);
+  const target = plan.identity.target;
+  if (result.status === 'conflict') return rejectPublication(store, result, target);
+  if (result.status === 'incomplete') return store.reject('modified-artifact', target);
+  return result;
+}
+
+function writeStaged(access: ArtifactDirectoryAccess, dir: number, [name, ...tail]: string[], entry: LayoutArtifactEntry) {
+  if (!tail.length) {
+    const file = access.createFile(dir, name);
+    try {
+      writeFileSync(file, entry.buf);
+      if (entry.mode) fchmodSync(file, fstatSync(file).mode | (entry.mode & 0o7777));
+    } finally { closeSync(file); }
+    return;
+  }
+  access.mkdir(dir, name, 0o777, true);
+  const child = access.openDirectory(dir, name);
+  try { writeStaged(access, child, tail, entry); }
+  finally { closeSync(child); }
+}
+
+function sealStaged(access: ArtifactDirectoryAccess, fd: number, sealSelf = true) {
+  for (const name of access.names(fd)) {
+    if (name === '.git') continue;
+    const entry = access.entry(fd, name);
+    if (entry && typeof entry !== 'string' && entry.isDirectory()) {
+      withDirectory(access, fd, name, entry, child => sealStaged(access, child, true));
+    } else if (entry && typeof entry !== 'string' && entry.isFile() && entry.nlink === 1n) {
+      const file = access.openFile(fd, name);
+      try {
+        if (preimage(fstatSync(file, { bigint: true })) !== preimage(entry)) throw new Error('Staged artifact file changed');
+        fchmodSync(file, Number(entry.mode) & execBits ? 0o555 : 0o444);
+      } finally { closeSync(file); }
+    } else {
+      throw new Error('Invalid staged artifact entry');
+    }
+  }
+  if (sealSelf) fchmodSync(fd, 0o555);
+}
+
+function cleanStaging(access: ArtifactDirectoryAccess, fd: number) {
+  fchmodSync(fd, 0o700);
+  for (const name of access.names(fd)) {
+    const entry = access.entry(fd, name);
+    if (!entry) continue;
+    if (typeof entry !== 'string' && entry.isDirectory()) {
+      withDirectory(access, fd, name, entry, child => cleanStaging(access, child));
+      const remaining = access.entry(fd, name);
+      if (remaining && typeof remaining !== 'string' && entryId(remaining) === entryId(entry))
+        access.remove(fd, name, true);
+    } else {
+      access.remove(fd, name, false);
+    }
+  }
+}
+
+function publish(plan: PlannedArtifact, store: Store, paths: StorePath): PublishedArtifact {
+  const target = plan.identity.target;
+  const published = (before: Inspection): PublishedArtifact => ({
+    target, absoluteTarget: path.join(paths.location, plan.identity.digest),
+    assertCurrent() {
+      if (!isDeepStrictEqual(checkPublication(plan, store, paths), before))
+        store.reject('modified-artifact', target);
+    },
+  });
+  const initial = checkPublication(plan, store, paths);
+  if (initial.status === 'verified') return published(initial);
+  let access;
+  const unavailable = `${target}: atomic artifact publication is unavailable on this runtime`;
+  try { access = artifactDirectoryAccess(); }
+  catch (cause) { throw new Error(unavailable, { cause }); }
+  if (!access) throw new Error(unavailable);
+  const scope = initial.scope;
+  try {
+    const fd = openStore(scope, paths);
+    try {
+      function check() {
+        if (!isDeepStrictEqual(locateStore(paths), scope)) return store.reject('outside-store', target);
+        const result = inspectSnapshot(plan, access!, fd, scope);
+        if (!isDeepStrictEqual(locateStore(paths), scope)) return store.reject('outside-store', target);
+        if (result.status === 'conflict') return rejectPublication(store, result, target);
+        if (result.status === 'incomplete') return store.reject('modified-artifact', target);
+        return result;
+      }
+      const current = check();
+      if (current.status === 'verified') return published(current);
+
+      const name = `.artifact-${randomUUID()}`;
+      access.mkdir(fd, name, 0o700);
+      const staging = access.openDirectory(fd, name);
+      const privateDir = fstatSync(staging, { bigint: true });
+      // Only the publisher's OS identity can replace a name inside this directory.
+      if (Number(privateDir.uid) !== process.geteuid?.() || (privateDir.mode & 0o777n) !== 0o700n) {
+        closeSync(staging);
+        const remaining = access.entry(fd, name);
+        if (remaining && typeof remaining !== 'string' && entryId(remaining) === entryId(privateDir))
+          access.remove(fd, name, true);
+        throw new Error(`${target}: artifact staging is not private`);
+      }
+      try {
+        access.mkdir(staging, 'snapshot', 0o700);
+        const snapshot = access.openDirectory(staging, 'snapshot');
+        try {
+          for (const [index, [rel]] of plan.rows.entries()) writeStaged(access, snapshot, rel.split('/'), plan.entries[index]);
+          sealStaged(access, snapshot, false);
+          const staged = fstatSync(snapshot, { bigint: true });
+          if (inspectContents(plan, access, staging, 'snapshot', staged, scope).status !== 'verified')
+            return store.reject('modified-artifact', target);
+          const latest = check();
+          if (latest.status === 'verified') return published(latest);
+          if (!sameEntry(access.entry(staging, 'snapshot'), staged)) return store.reject('modified-artifact', target);
+          const renamed = access.publish(staging, 'snapshot', fd, plan.identity.digest);
+          if (renamed) fchmodSync(snapshot, 0o555);
+          const actual = check();
+          if (!renamed && actual.status === 'missing') throw new Error(`${target}: exclusive artifact rename failed`);
+          if (actual.status !== 'verified') return store.reject('modified-artifact', target);
+          return published(actual);
+        } finally { closeSync(snapshot); }
+      } finally {
+        try {
+          cleanStaging(access, staging);
+          const remaining = access.entry(fd, name);
+          if (remaining && typeof remaining !== 'string' && entryId(remaining) === entryId(privateDir))
+            access.remove(fd, name, true);
+        } finally { closeSync(staging); }
+      }
+    } finally { closeSync(fd); }
+  } finally { access.close(); }
+}
+
+export function artifactLayout(groups: readonly string[], store: LayoutArtifactStore): ArtifactLayout {
   if (groups.some(group => !isInnerRelPath(group))) throw new TypeError('Expected relative artifact groups');
   const group = (rel: string) => artifactGroup(groups, rel);
   const reject = store.reject ?? ((reason, location, files) => {
     throw new Error(`${location}: ${reason}${files?.length ? ` (${files.join(', ')})` : ''}`);
   });
-  const options = { ...store, reject };
+  const trusted = store.trustedArtifacts;
+  if (!trusted || typeof trusted.path !== 'string' || !path.isAbsolute(trusted.path)
+    || path.resolve(trusted.path) !== trusted.path || trusted.path.includes('\0')
+    || typeof trusted.dev !== 'string' || !/^(?:0|[1-9]\d*)$/.test(trusted.dev)
+    || typeof trusted.ino !== 'string' || !/^(?:0|[1-9]\d*)$/.test(trusted.ino))
+    throw new TypeError('Expected previously confirmed physical artifact directory identity');
+  const options = { ...store, trustedArtifacts: { ...trusted }, reject };
+  const plan = (name: string, entries: readonly LayoutArtifactEntry[]) => {
+    if (!groups.includes(name)) throw new TypeError(`Unknown artifact group: ${name}`);
+    return planArtifact(name, entries, group, options);
+  };
   return {
     group,
+    identify: (name, entries) => plan(name, entries)?.identity ?? null,
+    verifyPublished(name, entries, target) {
+      let artifact;
+      try { artifact = plan(name, entries); }
+      catch (error) {
+        if (error instanceof TypeError) return conflict('unverifiable-identity');
+        throw error;
+      }
+      if (!artifact) return conflict('unverifiable-identity');
+      if (typeof target !== 'string' || !target || target.includes('\0')
+        || (target !== artifact.identity.target && target.split(/[\\/]/).includes('..')))
+        return conflict('address-mismatch');
+      const absolute = path.resolve(target);
+      const paths = storePath(options);
+      const before = inspect(artifact, absolute, paths);
+      if (before.status === 'conflict') return before;
+      const identity = artifact.identity;
+      const assertCurrent = () => {
+        if (!isDeepStrictEqual(inspect(artifact, absolute, paths), before))
+          throw new Error(`${identity.target}: published artifact changed`);
+      };
+      return before.status === 'incomplete'
+        ? { status: before.status, identity, missing: Object.freeze([...before.missing]), assertCurrent }
+        : { status: before.status, identity, assertCurrent };
+    },
     prepare(name, entries) {
-      if (!groups.includes(name)) throw new Error(`Unknown artifact group: ${name}`);
-      const selected = entries.filter(entry => group(entry.rel) === name).sort((a,b) => a.rel.localeCompare(b.rel));
-      return selected.length ? publish(selected,name,options) : null;
+      const artifact = plan(name, entries);
+      return artifact ? publish(artifact, options, storePath(options)).target : null;
     },
     commit: (root, staged, old, mutations) => commitLayout(root, staged, old, groups, group, options, mutations),
   };
@@ -100,34 +574,45 @@ export function artifactLayout(groups: readonly string[], store: Omit<Store, 're
 
 export const artifactGroup = (groups: readonly string[], rel: string) => groups.find((prefix) => rel.startsWith(`${prefix}/`)) ?? null;
 
-function commitLayout(root: string, staged: LayoutEntry[], old: Ownership, candidates: readonly string[], sharedGroup: Artifacts['group'], store: Store, mutations?: OutputMutations) {
+function commitLayout(root: string, staged: Staged[], old: Ownership, candidates: readonly string[], sharedGroup: Artifacts['group'], store: Store, mutations?: OutputMutations) {
+  const checkout = path.resolve(root);
   const groups = candidates.filter((group) => staged.some((entry) => sharedGroup(entry.rel) === group)
     || Object.keys(old.files).some((rel) => sharedGroup(rel) === group));
-  const plan: { group: string; old: boolean; entries: LayoutEntry[]; target?: string | null }[] = groups.map((group) => ({
-    group, old: validateOld(root, group, old, store),
-    entries: staged.filter((entry) => sharedGroup(entry.rel) === group).sort((a, b) => a.rel.localeCompare(b.rel)),
+  const paths = storePath(store);
+  if (groups.length) {
+    const scope = locateStore(paths);
+    if ('status' in scope) return rejectPublication(store, scope, store.artifacts);
+  }
+  const plan = groups.map((group) => ({
+    group, old: validateOld(checkout, group, old, store),
+    artifact: planArtifact(group, staged, sharedGroup, store),
+    published: null as PublishedArtifact | null,
   }));
-  for (const item of plan) item.target = item.entries.length ? publish(item.entries, item.group, store) : null;
+  for (const { artifact } of plan) if (artifact) checkPublication(artifact, store, paths);
+  for (const item of plan) if (item.artifact) item.published = publish(item.artifact, store, paths);
   const switched: { destination: string; binding: ReturnType<typeof switchDirectoryBinding> }[] = [];
   try {
     for (const item of plan) {
-      const destination = path.join(root, item.group);
-      if (item.target && item.old && lstatSync(destination).isSymbolicLink()
-        && realpathSync(destination) === realpathSync(item.target)) continue;
-      if (mutations) mutations.bind(destination, item.target ?? null);
-      else switched.push({ destination, binding: switchDirectoryBinding(destination, item.target ?? null, { hadOld: item.old }) });
+      const destination = path.join(checkout, item.group);
+      const target = item.published?.absoluteTarget ?? null;
+      const unchanged = target && item.old && lstatSync(destination).isSymbolicLink()
+        && realpathSync(destination) === realpathSync(target);
+      item.published?.assertCurrent();
+      if (unchanged) continue;
+      if (mutations) mutations.bind(destination, target);
+      else switched.push({ destination, binding: switchDirectoryBinding(destination, target, { hadOld: item.old }) });
     }
   } catch (error) {
     for (const { binding } of switched.reverse()) binding.rollback();
     throw error;
   }
   return {
-    links: plan.map((item) => ({ rel: toPosix(item.group), target: item.target })),
+    links: plan.map((item) => ({ rel: toPosix(item.group), target: item.published?.target ?? null })),
     finalize() {
       for (const { binding } of switched) binding.finalize();
       for (const item of switched) {
         let dir = path.dirname(item.destination);
-        while (dir !== root && path.relative(root, dir) && existsSync(dir) && !readdirSync(dir).length) {
+        while (dir !== checkout && path.relative(checkout, dir) && existsSync(dir) && !readdirSync(dir).length) {
           rmdirSync(dir);
           dir = path.dirname(dir);
         }

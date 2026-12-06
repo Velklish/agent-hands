@@ -47,6 +47,8 @@ A caller that selects servers for several harnesses can manage the root `.mcp.js
 `planSharedMcpLayout` and `stageSharedMcpLayout`. Keep its receipt alongside the caller's layout
 state. See [shared MCP ownership](docs/reference/layout.md#shared-mcp-ownership) for migration from v0.3.0.
 
+Callers that publish shared snapshots can use `artifactLayout().identify` to compute an address and `verifyPublished` to inspect a snapshot before reuse. See [shared artifact snapshots](docs/reference/layout.md#shared-artifact-snapshots) for the address format and verification results.
+
 ## Manage workspace hooks
 
 Hook transactions require macOS arm64, built-in Node FFI in both the caller and its staging helper, and a volume that supports Darwin atomic exchange and exclusive rename. On other runtimes the hook writer refuses before creating workspace state. Read-only planning, inspection and receipt verification remain available. From a fresh consuming project, run the [bundled example](examples/hooks.mjs). It creates a sample workspace and a single configuration for Codex and Cursor.

@@ -12,6 +12,8 @@
 - Preserve renderer `toJSON()` output in per-key layout writes and receipts, and reject changes to the entry names during serialization.
 - Added `verifyWorkspaceHookOwnership` to verify command-hook receipts and compare desired callbacks. An equivalent Codex plan preserves native JSON escapes, callback order and receipt bytes.
 - Prepared hook transactions detect same-path replacements of a document or receipt. New v2 journals and pointers pin the workspace root. Registration checkpoints use digests, and recovery can complete a full-size released v1 journal. Recovery preserves the exact participant ID across v1 upgrades. The writer checks FFI in the staging helper before locking and stages files through a verified directory descriptor. On a qualified macOS arm64 volume, protected rename preserves the displaced inode on replacement or deletion. A publication conflict retains both versions. Other platforms refuse hook transactions before writing. Historical v1 journals remain readable. Finish open v2 operations before downgrading to v0.3.0.
+- Compute shared snapshot addresses and verify published contents through the package root, preserving v0.3.0 addresses.
+- Require the caller's confirmed physical artifact store and publish new snapshots by exclusive rename on supported runtimes.
 
 ## 0.3.0
 
