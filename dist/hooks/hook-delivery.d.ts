@@ -29,7 +29,7 @@ export declare function prepareHookDocument(spec: ManagedHooks, document?: strin
 };
 type HookFiles = Pick<ManagedHooks, 'target' | 'document' | 'state'>;
 export declare function verifyHookDocument(files: HookFiles, document: string | null, state: string, wanted?: readonly HookEntry[]): {
-    readonly status: "released" | "mismatch" | "verified" | "equivalent";
+    readonly status: "released" | "verified" | "mismatch" | "equivalent";
     readonly encoding: "legacy" | "canonical";
     readonly owners: string[];
     readonly released: string[];

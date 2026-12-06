@@ -23,7 +23,7 @@ check('seconds to milliseconds for both transports', doc.mcp.servers.remote.time
 check('schema URI', doc.$schema === 'https://opencode.ai/config.json');
 const timeouts = [
     ['minimum', 0.001, 1], ['fraction', 1.001, 1001], ['aboveInt32', 2147483.648, 2147483648],
-    ['nearSafeLimit', 9007199254740, 9007199254740000], ['unsafe', 9007199254740.992], ['overflow', Number.MAX_VALUE],
+    ['nearSafeLimit', 9007199254740, 9007199254740000], ['pastSafeLimit', 9007199254741], ['unsafe', 9007199254740.992], ['overflow', Number.MAX_VALUE],
     ['subMs', 0.0005], ['fractionalMs', 1.0001], ['string', '180'], ['null', null], ['zero', 0],
     ['negative', -1], ['nan', NaN], ['infinity', Infinity],
 ];
@@ -87,5 +87,48 @@ check('already expanded mode', JSON.parse(expanded.text).mcp.servers.h.headers.A
     && JSON.stringify(JSON.parse(expanded.text).mcp.servers.e.command) === JSON.stringify(['${NODE}', '${A}/${B}'])
     && JSON.parse(expanded.text).mcp.servers.e.environment.BAD === '${X:-fallback}'
     && expanded.unresolved.length === 0);
+import Ajv2020 from 'ajv/dist/2020.js';
+import {createHash} from 'node:crypto';
+import {readFileSync} from 'node:fs';
 import {planLayout} from '../../../dist/layout/plan.js';import {parse as yaml} from 'yaml';import {input,scratch} from '../../fixtures.mjs';
+const pinned = new URL('./fixtures/opencode-v2.0.20/', import.meta.url);
+const AUDIT_SCHEMA_SHA256 = 'e0e44be6daf94879e0ba25691dbe3581f3516dbf98912b9b7088587307fbbd84';
+test('OpenCode 2.0.20 audit schema accepts the plan document and remote oauth false', t => {
+  const {assets} = JSON.parse(readFileSync(new URL('sources.json', pinned), 'utf8'));
+  for (const file of ['positive-int.ts', 'mcp-timeout.ts', 'mcp-local.ts', 'mcp-remote.ts', 'mcp-info.ts']) {
+    const bytes = readFileSync(new URL(file, pinned));
+    assert.equal(createHash('sha256').update(bytes).digest('hex'), assets[file].fixtureSha256, file);
+  }
+  const schemaBytes = readFileSync(new URL('opencode-config.schema.json', pinned));
+  assert.equal(createHash('sha256').update(schemaBytes).digest('hex'), AUDIT_SCHEMA_SHA256);
+  const schemaDocument = JSON.parse(schemaBytes.toString('utf8'));
+  const validateMcp = new Ajv2020({ strict: false, allErrors: true }).compile({
+    $id: schemaDocument.$id, $defs: schemaDocument.$defs, ...schemaDocument.properties.mcp,
+  });
+  const errors = (value) => validateMcp(value) ? '' : validateMcp.errors.map((error) => `${error.instancePath} ${error.keyword} ${error.message}`).join('; ');
+  const plan = planLayout(input(scratch(t), 'opencode', {servers:[
+    {name:'local-tool', definition:{command:'node', args:['server.mjs'], env:{TOKEN:'1'}, tool_timeout_sec:1.5}},
+    {name:'remote-tool', definition:{url:'https://example.test/mcp', headers:{Authorization:'Bearer'}, tool_timeout_sec:2}},
+  ]}));
+  const doc = JSON.parse(plan.files.find(file => file.path === 'opencode.json').content);
+  assert.deepEqual(doc, {
+    $schema:'https://opencode.ai/config.json',
+    mcp:{servers:{
+      'local-tool':{type:'local', command:['node','server.mjs'], environment:{TOKEN:'1'}, timeout:{execution:1500}},
+      'remote-tool':{type:'remote', url:'https://example.test/mcp', headers:{Authorization:'Bearer'}, timeout:{execution:2000}},
+    }},
+  });
+  assert.equal(errors(doc.mcp), '');
+  const remote = {
+    type:'remote', url:'https://docs.example/mcp', oauth:false, headers:{api_key:'k'}, timeout:{execution:1500},
+  };
+  assert.equal(errors({servers:{docs:remote}}), '');
+  assert.equal(remote.oauth, false);
+  assert.equal(errors({}), '');
+  assert.match(errors({docs:remote}), /\/docs\/timeout type must be integer/);
+  assert.match(errors({servers:{docs:{...remote, timeout:{execution:0}}}}), /exclusiveMinimum must be > 0/);
+  assert.deepEqual(renderOpencodeConfig({
+    'ah-pb-fixture': {command:'node', args:['server.mjs'], tool_timeout_sec:1.5, oauth:false},
+  }).dropped, [{name:'ah-pb-fixture', keys:['oauth']}]);
+});
 test('OpenCode: deny by default with read exceptions only on read-only agents',t=>{for(const tools of [['read','grep'],['read','edit']]){const [file]=planLayout(input(scratch(t),'opencode',{subagents:[{name:'reader',description:'first: next',prompt:'Body',tools}]})).files;const fm=yaml(file.content.split('---')[1]);assert.equal(fm.mode,'subagent');assert.equal(fm.description,'first: next');if(tools.includes('edit'))assert.equal(fm.permissions,undefined);else assert.deepEqual(fm.permissions.map(v=>[v.action,v.resource,v.effect]),[['*','*','deny'],['read','*','allow'],['grep','*','allow'],['read','*.env','ask'],['read','*.env.*','ask'],['read','*.env.example','allow']])}});

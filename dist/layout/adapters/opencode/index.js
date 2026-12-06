@@ -26,6 +26,11 @@ function transpileOpencode(a) {
 const { configPath: path } = descriptor;
 export const adapter = {
     renderAgent: transpileOpencode,
+    reviewServer(name, definition, report) {
+        if (definition.oauth !== undefined) {
+            report({ code: 'unsupported-fields', server: name, keys: ['oauth'], reason: 'no project field' }, `${name}: oauth is not a project field`, true);
+        }
+    },
     agentResets(names) {
         const entry = legacyAgentResetEntry;
         return { ...descriptor.agentResetAddress, entry, servers: Object.fromEntries(names.map(name => [name, entry])) };

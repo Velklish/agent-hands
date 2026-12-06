@@ -48,6 +48,7 @@ export interface McpContext {
   report(diagnostic: Omit<LayoutDiagnostic,'path'|'target'> & {path?: string}, summary: string, fatal?: boolean): void;
 }
 export interface LayoutAdapterRenderer {
+  reviewServer?(name: string, definition: Record<string, unknown>, report: McpContext['report']): void;
   renderAgent(agent: AgentDefinition): string;
   renderMcp(servers: Record<string, unknown>, context: McpContext): McpRendering;
   agentResets?(names: readonly string[]): McpDocument & {entry:unknown};

@@ -1,0 +1,15 @@
+{
+  "name": "ah-pb-fixture",
+  "server": "ah-pb-fixture.mjs",
+  "path": "test/adapters/opencode/fixtures/ah-pb-fixture.mjs",
+  "revision": "0c6d71a204876a67b1ff24e7f0613c6bc9d15f24",
+  "blob": "89844a2590585d9401f682b846222c6e0e14ec16",
+  "tool": "ping",
+  "result": "pong",
+  "protocolVersion": "2025-11-25",
+  "entries": {
+    "project": "opencode.json",
+    "OPENCODE_CONFIG": "path",
+    "OPENCODE_CONFIG_CONTENT": "json"
+  }
+}

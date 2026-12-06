@@ -150,7 +150,7 @@ export function prepare<T extends string>(value: unknown, registry: LayoutAdapte
   });
   const ruleEntries = list(input,'rules');
   const rules = scope === 'mcp' ? [] : selectRuleEntries(ruleEntries);
-  const { definitions, resolved, literal } = prepareServers(input, policy, raw => prepareCompatibleServer(raw,adapter,report), scope === 'resources');
+  const { definitions, resolved, literal } = prepareServers(input, policy, raw => prepareCompatibleServer(raw,adapter,renderer,report), scope === 'resources');
   const requiredVars = valueEnvironmentNames(Object.fromEntries(Object.entries(resolved).filter(([name])=>!literal.has(name))));
   const writeTools = input.writeTools === undefined ? undefined : collectWriteTools(input.writeTools, definitions);
 
@@ -296,12 +296,13 @@ export function prepareJsonServer(raw: Record<string,unknown>) {
   return Object.fromEntries(Object.entries(doc).filter(([,value])=>value !== undefined).map(([key,value])=>[key,jsonData(value)]));
 }
 
-function prepareCompatibleServer(raw: Record<string,unknown>, adapter: LayoutAdapterDescriptor<string>, report: McpContext['report']) {
+function prepareCompatibleServer(raw: Record<string,unknown>, adapter: LayoutAdapterDescriptor<string>, renderer: LayoutAdapterRenderer, report: McpContext['report']) {
   if (adapter.preservesServerSettings) return prepareJsonServer(raw);
   const name = String(raw.name);
   sourceLabel(raw.source);
   const value = raw.definition;
   const doc = fields(value,'definition',object(value) ? Object.keys(value) : []);
+  renderer.reviewServer?.(name, doc, report);
   const command = typeof doc.command === 'string' && !!doc.command.trim();
   const url = typeof doc.url === 'string' && !!doc.url.trim();
   if ((doc.command === undefined || typeof doc.command === 'string') && (doc.url === undefined || typeof doc.url === 'string') && !command && !url) {
