@@ -898,3 +898,51 @@ test('linux artifact publication uses renameat2 exclusive move and refuses missi
     assert.equal(layout.verifyPublished(group, entries, target).status, 'verified');
   `, JSON.stringify(options)], { stdio: 'pipe' });
 });
+
+test('portable validatePublishedBinding rejects concurrent snapshot removal as modified-artifact', t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'artifact-portable-enoent-'));
+  t.after(() => removeTemporarySnapshot(dir));
+  const checkout = path.join(dir, 'checkout');
+  fs.mkdirSync(checkout);
+  const options = confirmedStore({ root: dir, artifacts: path.join(dir, 'bundles'), renderer: 1 });
+  const flags = process.allowedNodeEnvironmentFlags.has('--no-experimental-ffi') ? ['--no-experimental-ffi'] : [];
+  execFileSync(process.execPath, [...flags, '--input-type=module', '-e', `
+    import assert from 'node:assert/strict';
+    import fs from 'node:fs';
+    import path from 'node:path';
+    import { syncBuiltinESMExports } from 'node:module';
+    Object.defineProperty(process, 'arch', { value: 'x64' });
+    const { artifactLayout, createOutputWriter } = await import('agent-hands');
+    const [checkout, options] = JSON.parse(process.argv[1]);
+    const group = 'generated';
+    const layout = artifactLayout([group], options);
+    const first = createOutputWriter(checkout, { files: {} }, { artifacts: layout });
+    first.stage(group + '/file', 'v1');
+    first.apply();
+    const published = fs.realpathSync(path.join(checkout, group));
+    const entryFile = path.join(published, 'file');
+    const detached = published + '-detached';
+
+    const inspect = fs.lstatSync;
+    let moved = false;
+    fs.lstatSync = (target, ...args) => {
+      if (!moved && target === entryFile) {
+        moved = true;
+        fs.chmodSync(published, 0o755);
+        fs.renameSync(published, detached);
+      }
+      return inspect(target, ...args);
+    };
+    syncBuiltinESMExports();
+    try {
+      const second = createOutputWriter(checkout, { files: first.files }, { artifacts: layout });
+      second.stage(group + '/file', 'v2');
+      assert.throws(() => second.apply(), /modified-artifact/);
+      assert.equal(moved, true);
+    } finally {
+      fs.lstatSync = inspect;
+      syncBuiltinESMExports();
+      if (fs.existsSync(detached)) fs.renameSync(detached, published);
+    }
+  `, JSON.stringify([checkout, options])], { stdio: 'pipe' });
+});

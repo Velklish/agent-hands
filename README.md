@@ -4,10 +4,10 @@ Use one CLI or JavaScript import to find repositories and deliver selected rules
 
 ## Install
 
-Requires Node.js 26 or newer and Git. Install from the exact `v0.4.1` release tag:
+Requires Node.js 26 or newer and Git. Install from the exact `v0.4.2` release tag:
 
 ```sh
-npm install --save-exact git+https://github.com/Velklish/agent-hands.git#v0.4.1
+npm install --save-exact git+https://github.com/Velklish/agent-hands.git#v0.4.2
 ```
 
 The tag includes compiled ESM and TypeScript declarations. No build step, global CLI, Git hook or npm release is required. The consuming project's lockfile records the resolved commit.

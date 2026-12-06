@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.4.2
+
+- Reject concurrent removal or replacement (`ENOENT` / `ENOTDIR`) during portable `validatePublishedBinding` checks as `modified-artifact` instead of throwing raw filesystem errors, and guard portable `matchesFileByPath` and `inspectContentsByPath` `lstatSync` checks against vanished entries.
+
 ## 0.4.1
 
 - Add Linux `renameat2` (`RENAME_NOREPLACE` / `RENAME_EXCHANGE`) support via `node:ffi` and verified portable fallback (Windows and macOS x64) for protected hook transactions and artifact snapshot publication, preserving `Protected hook publication unavailable` and `atomic artifact publication is unavailable` refusals under `process.permission` or missing FFI on macOS arm64 and Linux.

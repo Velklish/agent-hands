@@ -171,10 +171,12 @@ function matchesFileByPath(file, before, hash, modeSpec) {
     const flags = process.platform === 'win32' ? constants.O_RDONLY : constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK;
     const fd = openSync(file, flags);
     try {
+        const after = lstatSync(file, stats);
         return preimage(fstatSync(fd, { bigint: true })) === preimage(before)
             && sha256(readFileSync(fd)) === hash
             && preimage(fstatSync(fd, { bigint: true })) === preimage(before)
-            && preimage(lstatSync(file, { bigint: true })) === preimage(before);
+            && !!after
+            && preimage(after) === preimage(before);
     }
     finally {
         closeSync(fd);
@@ -194,7 +196,9 @@ function inspectContentsByPath(plan, physical, entry, scope) {
         for (const name of readdirSync(dir).sort()) {
             const rel = parent ? `${parent}/${name}` : name;
             const file = path.join(dir, name);
-            const current = lstatSync(file, { bigint: true });
+            const current = lstatSync(file, stats);
+            if (!current)
+                return 'unverifiable-identity';
             const row = pending.get(rel);
             if (!row && !plan.parents.has(rel))
                 return 'foreign-artifact-files';
@@ -214,7 +218,8 @@ function inspectContentsByPath(plan, physical, entry, scope) {
                     return issue;
             }
         }
-        if (preimage(lstatSync(dir, { bigint: true })) !== preimage(before))
+        const after = lstatSync(dir, stats);
+        if (!after || preimage(after) !== preimage(before))
             return 'unverifiable-identity';
     };
     const issue = visit(physical, '', entry);
@@ -336,31 +341,42 @@ function validatePublishedBinding(target, group, old, store) {
         return rejectPublication(store, scope, group);
     const access = artifactDirectoryAccess();
     if (!access) {
-        const entry = lstatSync(target, stats);
-        if (!entry?.isDirectory() || path.relative(target, realpathSync(target)) !== '')
-            return store.reject('modified-artifact', group);
-        const changed = [];
-        const visit = (dir, prefix, before) => {
-            if (path.relative(dir, realpathSync(dir)) !== '')
-                store.reject('outside-store', group);
-            for (const child of readdirSync(dir).sort()) {
-                const rel = prefix ? `${prefix}/${child}` : child;
-                const file = path.join(dir, child);
-                const stat = lstatSync(file, { bigint: true });
-                if (stat.isDirectory())
-                    visit(file, rel, stat);
-                else if (stat.isSymbolicLink() || !matchesFileByPath(file, stat, old.files[`${group}/${rel}`]))
-                    changed.push(rel);
-            }
-            if (preimage(lstatSync(dir, { bigint: true })) !== preimage(before))
-                store.reject('modified-artifact', group);
-        };
-        visit(target, '', entry);
-        if (!isDeepStrictEqual(locateStore(paths), scope))
-            return store.reject('outside-store', group);
-        if (changed.length)
-            store.reject('foreign-files', group, changed);
-        return true;
+        try {
+            const entry = lstatSync(target, stats);
+            if (!entry?.isDirectory() || path.relative(target, realpathSync(target)) !== '')
+                return store.reject('modified-artifact', group);
+            const changed = [];
+            const visit = (dir, prefix, before) => {
+                if (path.relative(dir, realpathSync(dir)) !== '')
+                    store.reject('outside-store', group);
+                for (const child of readdirSync(dir).sort()) {
+                    const rel = prefix ? `${prefix}/${child}` : child;
+                    const file = path.join(dir, child);
+                    const stat = lstatSync(file, stats);
+                    if (!stat)
+                        return store.reject('modified-artifact', group);
+                    if (stat.isDirectory())
+                        visit(file, rel, stat);
+                    else if (stat.isSymbolicLink() || !matchesFileByPath(file, stat, old.files[`${group}/${rel}`]))
+                        changed.push(rel);
+                }
+                const after = lstatSync(dir, stats);
+                if (!after || preimage(after) !== preimage(before))
+                    store.reject('modified-artifact', group);
+            };
+            visit(target, '', entry);
+            if (!isDeepStrictEqual(locateStore(paths), scope))
+                return store.reject('outside-store', group);
+            if (changed.length)
+                store.reject('foreign-files', group, changed);
+            return true;
+        }
+        catch (error) {
+            const code = errno(error);
+            if (code === 'ENOENT' || code === 'ENOTDIR')
+                return store.reject('modified-artifact', group);
+            throw error;
+        }
     }
     try {
         const fd = openStore(scope, paths);
