@@ -4,10 +4,10 @@ Use one CLI or JavaScript import to find repositories and deliver selected rules
 
 ## Install
 
-Requires Node.js 26 or newer and Git. Install from the exact `v0.4.0` release tag:
+Requires Node.js 26 or newer and Git. Install from the exact `v0.4.1` release tag:
 
 ```sh
-npm install --save-exact git+https://github.com/Velklish/agent-hands.git#v0.4.0
+npm install --save-exact git+https://github.com/Velklish/agent-hands.git#v0.4.1
 ```
 
 The tag includes compiled ESM and TypeScript declarations. No build step, global CLI, Git hook or npm release is required. The consuming project's lockfile records the resolved commit.
@@ -51,7 +51,7 @@ Callers that publish shared snapshots can use `artifactLayout().identify` to com
 
 ## Manage workspace hooks
 
-Hook transactions require macOS arm64, built-in Node FFI in both the caller and its staging helper, and a volume that supports Darwin atomic exchange and exclusive rename. On other runtimes the hook writer refuses before creating workspace state. Read-only planning, inspection and receipt verification remain available. From a fresh consuming project, run the [bundled example](examples/hooks.mjs). It creates a sample workspace and a single configuration for Codex and Cursor.
+Hook transactions use Darwin atomic exchange and exclusive rename (`renameatx_np`) on macOS arm64, `renameat2` via built-in Node FFI on Linux, and verified portable fallback on Windows and macOS x64 without `process.permission`. Under missing FFI on macOS arm64 or Linux, an unsupported Darwin volume, or `process.permission`, the hook writer refuses before creating workspace state while read-only planning, inspection and receipt verification remain available. From a fresh consuming project, run the [bundled example](examples/hooks.mjs). It creates a sample workspace and a single configuration for Codex and Cursor.
 
 ```sh
 node node_modules/agent-hands/examples/hooks.mjs

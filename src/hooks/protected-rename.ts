@@ -1,90 +1,253 @@
-// Darwin sys/attr.h and sys/stdio.h. Query both capability and validity bits on the
-// actual volume before creating the writer lock, a journal or a staging directory.
-import { closeSync, constants, fstatSync, lstatSync, openSync } from 'node:fs';
+// Protected hook publication across Darwin arm64 (renameatx_np), Linux (renameat2),
+// and portable runtimes (Windows / macOS x64) with verified preimages and exclusive staging.
+import { randomUUID } from 'node:crypto';
+import {
+  chmodSync,
+  closeSync,
+  constants,
+  fchmodSync,
+  fstatSync,
+  lstatSync,
+  mkdirSync,
+  mkdtempSync,
+  openSync,
+  renameSync,
+  writeFileSync,
+} from 'node:fs';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
 const swap = 2, exclusive = 4, noFollowAny = 16;
+const linuxNoReplace = 1, linuxExchange = 2;
 const requiredCapabilities = 0x00040000 | 0x00080000;
 const unsupported = () => new Error('Protected hook publication unavailable');
 
+type PlatformMode = 'darwin-arm64' | 'linux' | 'portable';
+function platformMode(): PlatformMode {
+  if (process.permission) throw unsupported();
+  if (process.platform === 'darwin' && process.arch === 'arm64') return 'darwin-arm64';
+  if (process.platform === 'linux') return 'linux';
+  if (process.platform === 'win32' || process.platform === 'darwin') return 'portable';
+  throw unsupported();
+}
+
 function nativeLibrary() {
-  if (process.platform !== 'darwin' || process.arch !== 'arm64' || process.permission) throw unsupported();
+  const mode = platformMode();
+  if (mode === 'portable') throw unsupported();
   try {
     const ffi = process.getBuiltinModule('node:ffi') as typeof import('node:ffi') | undefined;
-    if (ffi) return ffi.dlopen(null,{
-      fchdir:{arguments:['i32'],return:'i32'},
-      getattrlist:{arguments:['pointer','pointer','pointer','u64','u32'],return:'i32'},
-      renameatx_np:{arguments:['i32','pointer','i32','pointer','u32'],return:'i32'},
-    });
+    if (ffi) {
+      if (mode === 'darwin-arm64') {
+        return {
+          mode,
+          ...ffi.dlopen(null, {
+            fchdir: { arguments: ['i32'], return: 'i32' },
+            getattrlist: { arguments: ['pointer', 'pointer', 'pointer', 'u64', 'u32'], return: 'i32' },
+            renameatx_np: { arguments: ['i32', 'pointer', 'i32', 'pointer', 'u32'], return: 'i32' },
+          }),
+        };
+      }
+      return {
+        mode,
+        ...ffi.dlopen(null, {
+          fchdir: { arguments: ['i32'], return: 'i32' },
+          renameat2: { arguments: ['i32', 'pointer', 'i32', 'pointer', 'u32'], return: 'i32' },
+        }),
+      };
+    }
   } catch { /* Runtime or native symbols unavailable. */ }
   throw unsupported();
 }
-let library: ReturnType<typeof nativeLibrary>;
-function pathname(file:string) {
-  if (file.includes('\0') || Buffer.from(file).toString() !== file) throw unsupported();
-  return Buffer.from(file+'\0');
+
+let library: ReturnType<typeof nativeLibrary> | undefined;
+function getLibrary() {
+  const mode = platformMode();
+  if (!library || library.mode !== mode) library = nativeLibrary();
+  return library;
 }
-export function assertProtectedVolume(files:readonly string[]) {
-  library ??= nativeLibrary();
+
+function pathname(file: string) {
+  if (file.includes('\0') || Buffer.from(file).toString() !== file) throw unsupported();
+  return Buffer.from(file + '\0');
+}
+
+function directoryId(stat: { dev: bigint; ino: bigint; birthtimeNs: bigint }) {
+  return `${stat.dev}:${stat.ino}:${stat.birthtimeNs}`;
+}
+
+function assertRelativeSegmentsSafe(anchor: string, target: string) {
+  const rel = path.relative(anchor, target);
+  if (!rel || rel === '..' || rel.startsWith('..' + path.sep) || path.isAbsolute(rel)) throw unsupported();
+  const segments = rel.split(path.sep);
+  let cur = anchor;
+  for (let i = 0; i < segments.length - 1; i++) {
+    cur = path.join(cur, segments[i]);
+    const st = lstatSync(cur, { throwIfNoEntry: false });
+    if (!st || st.isSymbolicLink() || !st.isDirectory()) throw new Error('Protected directory changed');
+  }
+  return rel;
+}
+
+export function assertProtectedVolume(files: readonly string[]) {
+  const mode = platformMode();
   const directories = new Set<string>();
   for (const file of files) {
     let dir = path.dirname(file);
-    while (!lstatSync(dir,{throwIfNoEntry:false})) dir = path.dirname(dir);
+    while (!lstatSync(dir, { throwIfNoEntry: false })) dir = path.dirname(dir);
+    if (lstatSync(dir).isSymbolicLink()) throw unsupported();
     directories.add(dir);
   }
+  if (mode === 'portable') return;
+  const native = getLibrary();
+  if (native.mode !== 'darwin-arm64') return;
   for (const dir of directories) {
     const attributes = Buffer.alloc(24);
     attributes.writeUInt16LE(5); // ATTR_BIT_MAP_COUNT
-    attributes.writeUInt32LE(0x80020000,8); // ATTR_VOL_INFO | ATTR_VOL_CAPABILITIES
+    attributes.writeUInt32LE(0x80020000, 8); // ATTR_VOL_INFO | ATTR_VOL_CAPABILITIES
     const reply = Buffer.alloc(36);
-    if (library.functions.getattrlist(pathname(dir),attributes,reply,36n,0) !== 0 ||
+    if (native.functions.getattrlist(pathname(dir), attributes, reply, 36n, 0) !== 0 ||
         reply.readUInt32LE() !== reply.length ||
         (reply.readUInt32LE(8) & reply.readUInt32LE(24) & requiredCapabilities) !== requiredCapabilities)
       throw unsupported();
   }
 }
-const helperScript = fileURLToPath(new URL('./stage-image.js',import.meta.url));
-export function qualifyStagingHelper() {
-  const runtime = {binary:process.execPath,cwd:process.cwd(),env:{...process.env}};
-  const check = spawnSync(runtime.binary,[helperScript,'--probe'],{cwd:runtime.cwd,env:runtime.env,
-    stdio:['ignore','pipe','ignore'],encoding:'utf8'});
+
+const helperScript = fileURLToPath(new URL('./stage-image.js', import.meta.url));
+export interface StagingRuntime {
+  binary: string;
+  cwd: string;
+  env: NodeJS.ProcessEnv;
+  portable?: boolean;
+}
+export function qualifyStagingHelper(): StagingRuntime {
+  const mode = platformMode();
+  if (mode === 'portable') return { binary: process.execPath, cwd: process.cwd(), env: { ...process.env }, portable: true };
+  const runtime: StagingRuntime = { binary: process.execPath, cwd: process.cwd(), env: { ...process.env } };
+  const check = spawnSync(runtime.binary, [helperScript, '--probe'], { cwd: runtime.cwd, env: runtime.env,
+    stdio: ['ignore', 'pipe', 'ignore'], encoding: 'utf8' });
   if (check.status !== 0 || check.stdout !== 'ready') throw unsupported();
   return runtime;
 }
-export interface DirectoryIdentity {directory:string; id:string}
-export type StagingRuntime = ReturnType<typeof qualifyStagingHelper>;
-export interface PublicationWorkspace extends DirectoryIdentity {helper:StagingRuntime}
-export function stageImage(parent:string,ancestor:DirectoryIdentity,workspace:PublicationWorkspace|undefined,value:string|null,mode:number) {
-  const within = workspace && path.relative(workspace.directory,ancestor.directory);
-  const anchor = workspace && within !== undefined && within !== '..' && !within.startsWith('..'+path.sep) ? workspace : ancestor;
-  const components = (directory:string) => path.relative(anchor.directory,directory).split(path.sep).filter(Boolean);
-  const fd = openSync(anchor.directory,constants.O_RDONLY|constants.O_DIRECTORY|constants.O_NOFOLLOW);
+
+export interface DirectoryIdentity { directory: string; id: string }
+export interface PublicationWorkspace extends DirectoryIdentity { helper: StagingRuntime }
+
+function stageImagePortable(
+  anchor: DirectoryIdentity,
+  parts: string[],
+  ancestorIndex: number,
+  ancestorId: string,
+  value: string | null,
+  mode: number,
+) {
+  const anchorStat = lstatSync(anchor.directory, { bigint: true, throwIfNoEntry: false });
+  if (!anchorStat || anchorStat.isSymbolicLink() || !anchorStat.isDirectory() || directoryId(anchorStat) !== anchor.id)
+    throw new Error('Protected directory changed');
+  let cur = anchor.directory;
+  let parentId = directoryId(anchorStat);
+  for (let index = 0; index <= parts.length; index++) {
+    if (index === ancestorIndex && parentId !== ancestorId) throw new Error('Protected directory changed');
+    if (index === parts.length) break;
+    const name = parts[index];
+    if (!name || name === '.' || name === '..' || name.includes('/') || name.includes('\\')) throw new Error('Invalid stage path');
+    cur = path.join(cur, name);
+    if (index >= ancestorIndex) {
+      try { mkdirSync(cur); } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error; }
+    }
+    const stat = lstatSync(cur, { bigint: true, throwIfNoEntry: false });
+    if (!stat || stat.isSymbolicLink() || !stat.isDirectory()) throw new Error('Protected directory changed');
+    parentId = directoryId(stat);
+  }
+  const stageDir = mkdtempSync(path.join(cur, '.layout-'));
+  if (process.platform !== 'win32') chmodSync(stageDir, 0o700);
+  const stageStat = lstatSync(stageDir, { bigint: true });
+  if (stageStat.isSymbolicLink() || !stageStat.isDirectory() ||
+      (process.platform !== 'win32' && (Number(stageStat.uid) !== process.getuid?.() || (Number(stageStat.mode) & 0o077)))) {
+    throw new Error('Private staging directory required');
+  }
+  const directoryIdValue = directoryId(stageStat);
+  let imageId: string | null = null;
+  if (value !== null) {
+    const flags = constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | (process.platform === 'win32' ? 0 : constants.O_NOFOLLOW);
+    const fd = openSync(path.join(stageDir, 'image'), flags, 0o600);
+    try {
+      writeFileSync(fd, value);
+      if (process.platform !== 'win32') fchmodSync(fd, mode);
+      imageId = directoryId(fstatSync(fd, { bigint: true }));
+    } finally { closeSync(fd); }
+  }
+  return { parentId, directory: path.basename(stageDir), directoryId: directoryIdValue, imageId };
+}
+
+export function stageImage(
+  parent: string,
+  ancestor: DirectoryIdentity,
+  workspace: PublicationWorkspace | undefined,
+  value: string | null,
+  mode: number,
+) {
+  const platform = platformMode();
+  const within = workspace && path.relative(workspace.directory, ancestor.directory);
+  const anchor = workspace && within !== undefined && within !== '..' && !within.startsWith('..' + path.sep) ? workspace : ancestor;
+  const components = (directory: string) => path.relative(anchor.directory, directory).split(path.sep).filter(Boolean);
+  const parts = components(parent);
+  const ancestorIndex = components(ancestor.directory).length;
+  if (platform === 'portable' || workspace?.helper?.portable) {
+    return stageImagePortable(anchor, parts, ancestorIndex, ancestor.id, value, mode);
+  }
+  const fd = openSync(anchor.directory, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW);
   try {
-    const stat = fstatSync(fd,{bigint:true});
-    if (anchor.id !== [stat.dev,stat.ino,stat.birthtimeNs].join(':')) throw new Error('Protected directory changed');
-    const options = {parts:components(parent),ancestorIndex:components(ancestor.directory).length,
-      ancestorId:ancestor.id,mode,hasImage:value !== null};
+    const stat = fstatSync(fd, { bigint: true });
+    if (anchor.id !== directoryId(stat)) throw new Error('Protected directory changed');
+    const options = { parts, ancestorIndex, ancestorId: ancestor.id, mode, hasImage: value !== null };
     const runtime = workspace?.helper ?? qualifyStagingHelper();
-    const child = spawnSync(runtime.binary,[helperScript,JSON.stringify(options)],{cwd:runtime.cwd,env:runtime.env,
-      stdio:['pipe','pipe','pipe',fd],input:value ?? '',encoding:'utf8'});
+    const child = spawnSync(runtime.binary, [helperScript, JSON.stringify(options)], { cwd: runtime.cwd, env: runtime.env,
+      stdio: ['pipe', 'pipe', 'pipe', fd], input: value ?? '', encoding: 'utf8' });
     if (child.status !== 0) throw new Error('Protected staging failed');
-    return JSON.parse(child.stdout) as {parentId:string;directory:string;directoryId:string;imageId:string|null};
+    return JSON.parse(child.stdout) as { parentId: string; directory: string; directoryId: string; imageId: string | null };
   } finally { closeSync(fd); }
 }
-export function protectedRename(from:string,to:string,exchange:boolean,anchor:DirectoryIdentity) {
-  const relative = (file:string) => {
-    const rel = path.relative(anchor.directory,file);
-    if (!rel || rel === '..' || rel.startsWith('..'+path.sep) || path.isAbsolute(rel)) throw unsupported();
-    return pathname(rel);
-  };
-  const src = relative(from), dst = relative(to);
-  const fd = openSync(anchor.directory,constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW);
-  try {
-    const stat = fstatSync(fd,{bigint:true});
-    if (anchor.id !== `${stat.dev}:${stat.ino}:${stat.birthtimeNs}`) throw new Error('Protected directory changed');
-    if (library.functions.renameatx_np(fd,src,fd,dst,noFollowAny | (exchange ? swap : exclusive)) !== 0)
+
+export function protectedRename(from: string, to: string, exchange: boolean, anchor: DirectoryIdentity) {
+  const mode = platformMode();
+  const relFrom = assertRelativeSegmentsSafe(anchor.directory, from);
+  const relTo = assertRelativeSegmentsSafe(anchor.directory, to);
+  if (mode === 'portable') {
+    const anchorStat = lstatSync(anchor.directory, { bigint: true, throwIfNoEntry: false });
+    if (!anchorStat || anchorStat.isSymbolicLink() || !anchorStat.isDirectory() || directoryId(anchorStat) !== anchor.id)
+      throw new Error('Protected directory changed');
+    if (!exchange) {
+      if (lstatSync(to, { throwIfNoEntry: false })) throw new Error('Protected hook publication conflict');
+      renameSync(from, to);
+      return;
+    }
+    const fromStat = lstatSync(from, { throwIfNoEntry: false });
+    const toStat = lstatSync(to, { throwIfNoEntry: false });
+    if (!fromStat || fromStat.isSymbolicLink() || !fromStat.isFile() ||
+        !toStat || toStat.isSymbolicLink() || !toStat.isFile()) {
       throw new Error('Protected hook publication conflict');
+    }
+    const backup = path.join(path.dirname(from), `.swap-${randomUUID()}`);
+    renameSync(to, backup);
+    try {
+      renameSync(from, to);
+    } catch (error) {
+      try { renameSync(backup, to); } catch { /* Best-effort restore of displaced target. */ }
+      throw error;
+    }
+    renameSync(backup, from);
+    return;
+  }
+  const native = getLibrary();
+  const src = pathname(relFrom), dst = pathname(relTo);
+  const fd = openSync(anchor.directory, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW);
+  try {
+    const stat = fstatSync(fd, { bigint: true });
+    if (anchor.id !== directoryId(stat)) throw new Error('Protected directory changed');
+    const result = native.mode === 'darwin-arm64'
+      ? native.functions.renameatx_np(fd, src, fd, dst, noFollowAny | (exchange ? swap : exclusive))
+      : native.functions.renameat2(fd, src, fd, dst, exchange ? linuxExchange : linuxNoReplace);
+    if (result !== 0) throw new Error('Protected hook publication conflict');
   } finally { closeSync(fd); }
 }

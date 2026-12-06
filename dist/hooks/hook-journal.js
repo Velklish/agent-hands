@@ -170,8 +170,9 @@ function evidence(row, direction, terminal = false) {
     if (terminal && dirId === null)
         return { slot, dir, finished: true, prepared: false };
     const stat = lstatSync(dir, { throwIfNoEntry: false });
-    if (dirId !== proof.directoryId || !stat?.isDirectory() || (stat.mode & 0o077) !== 0 ||
-        stat.uid !== process.getuid?.() || realpathSync(dir) !== dir)
+    if (dirId !== proof.directoryId || !stat?.isDirectory() ||
+        (process.platform !== 'win32' && ((stat.mode & 0o077) !== 0 || stat.uid !== process.getuid?.())) ||
+        realpathSync(dir) !== dir)
         throw new Error('Protected publication directory changed');
     const image = readHookImage(slot);
     const displaced = image.id === proof.from && (image.bytes === null ? null : sha256(image.bytes)) === proof.fromHash;

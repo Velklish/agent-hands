@@ -393,11 +393,7 @@ Publication seals the new snapshot and installs it atomically without replacing 
 occupied address. If another publisher occupies it, the layout verifies that snapshot
 and reuses it if complete. It preserves any incomplete or conflicting snapshot.
 Reuse preserves the existing files and modes.
-New publication currently supports macOS arm64 with Node's experimental `node:ffi`
-available and a filesystem supporting `renameatx_np` with `RENAME_EXCL`. A runtime
-without the primitive refuses before staging. A filesystem that refuses the exclusive
-operation leaves the address untouched. Existing snapshots remain readable and reusable
-on runtimes without exclusive publication support.
+New publication supports macOS arm64 (`renameatx_np` with `RENAME_EXCL` via `node:ffi`), Linux (`renameat2` with `RENAME_NOREPLACE` via `node:ffi`), and portable fallback on Windows and macOS x64 without `process.permission`. A runtime without the required primitive or with `process.permission` refuses before staging. A filesystem that refuses the exclusive operation leaves the address untouched. Existing snapshots remain readable and reusable on runtimes without exclusive publication support.
 The workspace alias switches during `apply`, through the layout's `commit`, which
 checks each target again immediately before its binding changes. An incomplete
 snapshot is preserved. The optional

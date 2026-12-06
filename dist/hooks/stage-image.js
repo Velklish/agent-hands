@@ -4,6 +4,8 @@ import { closeSync, constants, fchmodSync, fstatSync, mkdirSync, mkdtempSync, op
 if (process.permission)
     throw new Error('Protected hook publication unavailable');
 const ffi = process.getBuiltinModule('node:ffi');
+if (!ffi)
+    throw new Error('Protected hook publication unavailable');
 const { fchdir } = ffi.dlopen(null, { fchdir: { arguments: ['i32'], return: 'i32' } }).functions;
 const flags = constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW;
 function identity(fd) {

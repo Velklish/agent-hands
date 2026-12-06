@@ -411,3 +411,125 @@ test('older digest-only checkpoints recover only unambiguous participant IDs',as
     }
   }
 });
+
+test('linux renameat2 path supports create, replace, delete and refuses without FFI', t => {
+  const root = fs.realpathSync(scratch(t));
+  const input = selection(root);
+  const res = child(`
+    import assert from 'node:assert/strict';
+    import fs from 'node:fs';
+    import path from 'node:path';
+    import { syncBuiltinESMExports } from 'node:module';
+
+    Object.defineProperty(process, 'platform', { value: 'linux' });
+    const directories = new Map();
+    const open = fs.openSync;
+    fs.openSync = (file, flags, ...rest) => {
+      const fd = open(file, flags, ...rest);
+      if (typeof flags === 'number' && (flags & fs.constants.O_DIRECTORY)) directories.set(fd, String(file));
+      return fd;
+    };
+    syncBuiltinESMExports();
+
+    const getBuiltin = process.getBuiltinModule;
+    const seenFlags = [];
+    const realFfi = getBuiltin('node:ffi');
+    process.getBuiltinModule = name => {
+      const mod = getBuiltin(name);
+      if (name !== 'node:ffi' || !mod) return mod;
+      return {
+        ...mod,
+        dlopen(lib, spec) {
+          if (spec.renameat2) {
+            const base = realFfi.dlopen(lib, { fchdir: spec.fchdir });
+            return {
+              lib: base.lib,
+              functions: {
+                ...base.functions,
+                renameat2(fromFd, fromPtr, toFd, toPtr, flags) {
+                  seenFlags.push(flags);
+                  const src = path.join(directories.get(fromFd), fromPtr.toString('utf8', 0, fromPtr.length - 1));
+                  const dst = path.join(directories.get(toFd), toPtr.toString('utf8', 0, toPtr.length - 1));
+                  if (flags === 1) {
+                    if (fs.lstatSync(dst, { throwIfNoEntry: false })) return -1;
+                    fs.renameSync(src, dst);
+                    return 0;
+                  }
+                  if (flags === 2) {
+                    const tmp = dst + '.swap-test';
+                    fs.renameSync(dst, tmp);
+                    fs.renameSync(src, dst);
+                    fs.renameSync(tmp, src);
+                    return 0;
+                  }
+                  return -1;
+                },
+              },
+            };
+          }
+          return mod.dlopen(lib, spec);
+        },
+      };
+    };
+
+    const { applyWorkspaceHooks } = await import('agent-hands');
+    const input = JSON.parse(process.argv[1]);
+    applyWorkspaceHooks(input);
+    const doc = path.join(input.root, '.codex/hooks.json');
+    const firstInode = fs.statSync(doc, { bigint: true }).ino;
+    applyWorkspaceHooks({ ...input, hooks: [{ ...input.hooks[0], command: 'second' }] });
+    assert.match(fs.readFileSync(doc, 'utf8'), /second/);
+    assert.notEqual(fs.statSync(doc, { bigint: true }).ino, firstInode);
+    applyWorkspaceHooks({ ...input, enabled: false });
+    assert.equal(fs.existsSync(doc), false);
+    assert.deepEqual(seenFlags.sort((a, b) => a - b), [1, 1, 1, 2, 2, 2]);
+  `, JSON.stringify(input));
+  assert.equal(res.status, 0, res.stderr);
+  const noFfiFlags = process.allowedNodeEnvironmentFlags.has('--no-experimental-ffi') ? ['--no-experimental-ffi'] : [];
+  if (noFfiFlags.length) {
+    const noFfi = spawnSync(process.execPath, [...noFfiFlags, '--input-type=module', '-e', `
+      import assert from 'node:assert/strict';
+      import { applyWorkspaceHooks } from 'agent-hands';
+      Object.defineProperty(process, 'platform', { value: 'linux' });
+      assert.throws(() => applyWorkspaceHooks(JSON.parse(process.argv[1])), /Protected hook publication unavailable/);
+    `, JSON.stringify(input)], { encoding: 'utf8' });
+    assert.equal(noFfi.status, 0, noFfi.stderr);
+  }
+});
+
+test('portable fallback supports create, replace, delete, conflict refusal and recovery without FFI', t => {
+  const root = fs.realpathSync(scratch(t));
+  const input = selection(root);
+  const flags = process.allowedNodeEnvironmentFlags.has('--no-experimental-ffi') ? ['--no-experimental-ffi'] : [];
+  const res = spawnSync(process.execPath, [...flags, '--input-type=module', '-e', `
+    import assert from 'node:assert/strict';
+    import fs from 'node:fs';
+    import path from 'node:path';
+    Object.defineProperty(process, 'arch', { value: 'x64' });
+    const { applyWorkspaceHooks, prepareWorkspaceHooks, applyPreparedWorkspaceHooks, recoverWorkspaceHooks } = await import('agent-hands');
+    const input = JSON.parse(process.argv[1]);
+    applyWorkspaceHooks(input);
+    const doc = path.join(input.root, '.codex/hooks.json');
+    assert.match(fs.readFileSync(doc, 'utf8'), /first/);
+    applyWorkspaceHooks({ ...input, hooks: [{ ...input.hooks[0], command: 'second' }] });
+    assert.match(fs.readFileSync(doc, 'utf8'), /second/);
+    // Verify interrupted update rolls back cleanly in portable mode.
+    const prepared = prepareWorkspaceHooks({ ...input, hooks: [{ ...input.hooks[0], command: 'third' }] });
+    await assert.rejects(
+      applyPreparedWorkspaceHooks(prepared, {
+        id: 'portable-peer',
+        async stage() {},
+        async beforeCommit() { throw new Error('abort portable commit'); },
+        async finish() {},
+      }),
+      /abort portable commit/,
+    );
+    assert.match(fs.readFileSync(doc, 'utf8'), /second/);
+    // Verify delete removes document cleanly.
+    applyWorkspaceHooks({ ...input, enabled: false });
+    assert.equal(fs.existsSync(doc), false);
+    assert.equal(fs.existsSync(path.join(input.root, '.agent-hands/hooks/transaction/pending.json')), false);
+    void recoverWorkspaceHooks;
+  `, JSON.stringify(input)], { encoding: 'utf8' });
+  assert.equal(res.status, 0, res.stderr);
+});

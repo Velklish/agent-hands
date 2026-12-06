@@ -811,3 +811,90 @@ testPublication('separate root and artifacts validate published bindings across 
   rejected.stage(rel, 'v2');
   assert.throws(() => rejected.apply(), /outside-store/);
 });
+
+test('portable artifact publication publishes, seals, and reuses snapshots without FFI', t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'artifact-portable-'));
+  t.after(() => removeTemporarySnapshot(dir));
+  const options = confirmedStore({ root: dir, artifacts: path.join(dir, 'bundles'), renderer: 1 });
+  const flags = process.allowedNodeEnvironmentFlags.has('--no-experimental-ffi') ? ['--no-experimental-ffi'] : [];
+  execFileSync(process.execPath, [...flags, '--input-type=module', '-e', `
+    import assert from 'node:assert/strict';
+    import fs from 'node:fs';
+    import { createHash } from 'node:crypto';
+    import path from 'node:path';
+    Object.defineProperty(process, 'arch', { value: 'x64' });
+    const { artifactLayout } = await import('agent-hands');
+    const options = JSON.parse(process.argv[1]);
+    const group = 'generated';
+    const entries = [{ rel: group + '/file', buf: 'portable-ok', newHash: createHash('sha256').update('portable-ok').digest('hex') }];
+    const layout = artifactLayout([group], options);
+    const target = layout.prepare(group, entries);
+    assert.equal(fs.readFileSync(path.join(target, 'file'), 'utf8'), 'portable-ok');
+    assert.equal(layout.verifyPublished(group, entries, target).status, 'verified');
+    assert.equal(layout.prepare(group, entries), target);
+    assert.equal(fs.readdirSync(options.artifacts).some(name => name.startsWith('.artifact-')), false);
+  `, JSON.stringify(options)], { stdio: 'pipe' });
+});
+
+test('linux artifact publication uses renameat2 exclusive move and refuses missing FFI', t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'artifact-linux-'));
+  t.after(() => removeTemporarySnapshot(dir));
+  const options = confirmedStore({ root: dir, artifacts: path.join(dir, 'bundles'), renderer: 1 });
+  execFileSync(process.execPath, ['--input-type=module', '-e', `
+    import assert from 'node:assert/strict';
+    import fs from 'node:fs';
+    import { createHash } from 'node:crypto';
+    import path from 'node:path';
+    import { syncBuiltinESMExports } from 'node:module';
+
+    Object.defineProperty(process, 'platform', { value: 'linux' });
+    const directories = new Map();
+    const open = fs.openSync;
+    fs.openSync = (file, flags, ...rest) => {
+      const fd = open(file, flags, ...rest);
+      if (typeof flags === 'number' && (flags & fs.constants.O_DIRECTORY)) directories.set(fd, String(file));
+      return fd;
+    };
+    syncBuiltinESMExports();
+
+    const getBuiltin = process.getBuiltinModule;
+    let calls = 0;
+    const realFfi = getBuiltin('node:ffi');
+    process.getBuiltinModule = name => {
+      const mod = getBuiltin(name);
+      if (name !== 'node:ffi' || !mod) return mod;
+      return {
+        ...mod,
+        dlopen(lib, spec) {
+          if (spec.renameat2) {
+            return {
+              lib: { close() {} },
+              functions: {
+                renameat2(fromFd, fromPtr, toFd, toPtr, flags) {
+                  calls++;
+                  assert.equal(flags, 1);
+                  const src = path.join(directories.get(fromFd), fromPtr.toString('utf8', 0, fromPtr.length - 1));
+                  const dst = path.join(directories.get(toFd), toPtr.toString('utf8', 0, toPtr.length - 1));
+                  if (fs.lstatSync(dst, { throwIfNoEntry: false })) return -1;
+                  fs.renameSync(src, dst);
+                  return 0;
+                },
+              },
+            };
+          }
+          return realFfi.dlopen(lib, spec);
+        },
+      };
+    };
+
+    const { artifactLayout } = await import('agent-hands');
+    const options = JSON.parse(process.argv[1]);
+    const group = 'generated';
+    const entries = [{ rel: group + '/file', buf: 'linux-ok', newHash: createHash('sha256').update('linux-ok').digest('hex') }];
+    const layout = artifactLayout([group], options);
+    const target = layout.prepare(group, entries);
+    assert.equal(calls, 1);
+    assert.equal(fs.readFileSync(path.join(target, 'file'), 'utf8'), 'linux-ok');
+    assert.equal(layout.verifyPublished(group, entries, target).status, 'verified');
+  `, JSON.stringify(options)], { stdio: 'pipe' });
+});

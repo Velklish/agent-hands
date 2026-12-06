@@ -19,16 +19,19 @@ export function observePublication({before,after}) {
     if (name !== 'node:ffi' || !module) return module;
     return {...module,dlopen(...args) {
       const library = module.dlopen(...args);
-      const rename = library.functions.renameatx_np;
-      if (!rename) return library;
-      return {...library,functions:{...library.functions,renameatx_np(fromFd,from,toFd,to,flags) {
-        const paths = [path.join(directories.get(fromFd),from.toString('utf8',0,from.length-1)),
-          path.join(directories.get(toFd),to.toString('utf8',0,to.length-1))];
-        before?.(...paths);
-        const result = rename(fromFd,from,toFd,to,flags);
-        if (result === 0) after?.(...paths);
-        return result;
-      }}};
+      const wrapRename = name => {
+        const rename = library.functions[name];
+        if (!rename) return {};
+        return {[name](fromFd,from,toFd,to,flags) {
+          const paths = [path.join(directories.get(fromFd),from.toString('utf8',0,from.length-1)),
+            path.join(directories.get(toFd),to.toString('utf8',0,to.length-1))];
+          before?.(...paths);
+          const result = rename(fromFd,from,toFd,to,flags);
+          if (result === 0) after?.(...paths);
+          return result;
+        }};
+      };
+      return {...library,functions:{...library.functions,...wrapRename('renameatx_np'),...wrapRename('renameat2')}};
     }};
   };
 }

@@ -1,4 +1,4 @@
-import { closeSync, constants, existsSync, fchmodSync, fstatSync, lstatSync, openSync, readFileSync, readdirSync, realpathSync, writeFileSync, rmdirSync, } from 'node:fs';
+import { chmodSync, closeSync, constants, existsSync, fchmodSync, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, rmdirSync, writeFileSync, } from 'node:fs';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
@@ -485,6 +485,154 @@ function cleanStaging(access, fd) {
         }
     }
 }
+function publishDirect(plan, store, paths, scope, unavailable, published) {
+    if (process.permission)
+        throw new Error(unavailable);
+    const isLinux = process.platform === 'linux';
+    const isPortable = process.platform === 'win32' || (process.platform === 'darwin' && process.arch !== 'arm64');
+    if (!isLinux && !isPortable)
+        throw new Error(unavailable);
+    const ffi = isLinux ? process.getBuiltinModule('node:ffi') : undefined;
+    if (isLinux && !ffi)
+        throw new Error(unavailable);
+    const native = ffi?.dlopen(null, {
+        renameat2: { arguments: ['i32', 'pointer', 'i32', 'pointer', 'u32'], return: 'i32' },
+    });
+    const target = plan.identity.target;
+    try {
+        const check = () => {
+            const result = checkPublication(plan, store, paths);
+            if (result.status === 'incomplete')
+                return store.reject('modified-artifact', target);
+            return result;
+        };
+        const current = check();
+        if (current.status === 'verified')
+            return published(current);
+        const storeFd = process.platform === 'win32' ? null : openStore(scope, paths);
+        try {
+            const stagingName = `.artifact-${randomUUID()}`;
+            const stagingDir = path.join(scope.location, stagingName);
+            mkdirSync(stagingDir, { mode: 0o700 });
+            if (process.platform !== 'win32')
+                chmodSync(stagingDir, 0o700);
+            const privateDir = lstatSync(stagingDir, { bigint: true });
+            if (privateDir.isSymbolicLink() || !privateDir.isDirectory() ||
+                (process.platform !== 'win32' && (Number(privateDir.uid) !== process.geteuid?.() || (privateDir.mode & 511n) !== 448n))) {
+                rmSync(stagingDir, { recursive: true, force: true });
+                throw new Error(`${target}: artifact staging is not private`);
+            }
+            const stagingFd = process.platform === 'win32'
+                ? null
+                : openSync(stagingDir, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW);
+            try {
+                if (stagingFd !== null && entryId(fstatSync(stagingFd, { bigint: true })) !== entryId(privateDir))
+                    throw new Error(`${target}: artifact staging is not private`);
+                const snapshotDir = path.join(stagingDir, 'snapshot');
+                mkdirSync(snapshotDir, { mode: 0o700 });
+                for (const [index, [rel]] of plan.rows.entries()) {
+                    const segments = rel.split('/');
+                    let curDir = snapshotDir;
+                    for (const segment of segments.slice(0, -1)) {
+                        curDir = path.join(curDir, segment);
+                        mkdirSync(curDir, { recursive: true });
+                        const st = lstatSync(curDir, { throwIfNoEntry: false });
+                        if (!st || st.isSymbolicLink() || !st.isDirectory())
+                            throw new Error('Invalid staged artifact entry');
+                    }
+                    const entry = plan.entries[index];
+                    const destFile = path.join(curDir, segments.at(-1));
+                    const flags = constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | (process.platform === 'win32' ? 0 : constants.O_NOFOLLOW);
+                    const fileFd = openSync(destFile, flags, 0o600);
+                    try {
+                        writeFileSync(fileFd, entry.buf);
+                        if (entry.mode && process.platform !== 'win32')
+                            fchmodSync(fileFd, fstatSync(fileFd).mode | (entry.mode & 0o7777));
+                    }
+                    finally {
+                        closeSync(fileFd);
+                    }
+                }
+                if (process.platform !== 'win32') {
+                    const sealTree = (dir, sealSelf) => {
+                        for (const entryName of readdirSync(dir)) {
+                            if (entryName === '.git')
+                                continue;
+                            const full = path.join(dir, entryName);
+                            const st = lstatSync(full, { bigint: true });
+                            if (st.isDirectory())
+                                sealTree(full, true);
+                            else if (st.isFile() && st.nlink === 1n)
+                                chmodSync(full, Number(st.mode) & execBits ? 0o555 : 0o444);
+                            else
+                                throw new Error('Invalid staged artifact entry');
+                        }
+                        if (sealSelf)
+                            chmodSync(dir, 0o555);
+                    };
+                    sealTree(snapshotDir, false);
+                }
+                const stagedStat = lstatSync(snapshotDir, { bigint: true });
+                if (inspectContentsByPath(plan, snapshotDir, stagedStat, scope).status !== 'verified')
+                    return store.reject('modified-artifact', target);
+                const latest = check();
+                if (latest.status === 'verified')
+                    return published(latest);
+                if (!sameEntry(lstatSync(snapshotDir, { bigint: true, throwIfNoEntry: false }), stagedStat))
+                    return store.reject('modified-artifact', target);
+                const destPath = path.join(scope.location, plan.identity.digest);
+                let renamed = false;
+                if (native && stagingFd !== null && storeFd !== null) {
+                    renamed = native.functions.renameat2(stagingFd, Buffer.from('snapshot\0'), storeFd, Buffer.from(plan.identity.digest + '\0'), 1) === 0;
+                }
+                else if (!lstatSync(destPath, { throwIfNoEntry: false })) {
+                    try {
+                        renameSync(snapshotDir, destPath);
+                        renamed = true;
+                    }
+                    catch {
+                        renamed = false;
+                    }
+                }
+                if (renamed && process.platform !== 'win32')
+                    chmodSync(destPath, 0o555);
+                const actual = check();
+                if (!renamed && actual.status === 'missing')
+                    throw new Error(`${target}: exclusive artifact rename failed`);
+                if (actual.status !== 'verified')
+                    return store.reject('modified-artifact', target);
+                return published(actual);
+            }
+            finally {
+                if (stagingFd !== null)
+                    closeSync(stagingFd);
+                if (process.platform !== 'win32') {
+                    const unseal = (dir) => {
+                        chmodSync(dir, 0o700);
+                        for (const entryName of readdirSync(dir)) {
+                            const full = path.join(dir, entryName);
+                            const st = lstatSync(full, { throwIfNoEntry: false });
+                            if (st?.isDirectory())
+                                unseal(full);
+                        }
+                    };
+                    if (existsSync(stagingDir))
+                        unseal(stagingDir);
+                }
+                const remaining = lstatSync(stagingDir, { bigint: true, throwIfNoEntry: false });
+                if (remaining && entryId(remaining) === entryId(privateDir))
+                    rmSync(stagingDir, { recursive: true, force: true });
+            }
+        }
+        finally {
+            if (storeFd !== null)
+                closeSync(storeFd);
+        }
+    }
+    finally {
+        native?.lib.close();
+    }
+}
 function publish(plan, store, paths) {
     const target = plan.identity.target;
     const published = (before) => ({
@@ -506,7 +654,7 @@ function publish(plan, store, paths) {
         throw new Error(unavailable, { cause });
     }
     if (!access)
-        throw new Error(unavailable);
+        return publishDirect(plan, store, paths, initial.scope, unavailable, published);
     const scope = initial.scope;
     try {
         const fd = openStore(scope, paths);

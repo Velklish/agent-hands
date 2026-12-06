@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.4.1
+
+- Add Linux `renameat2` (`RENAME_NOREPLACE` / `RENAME_EXCHANGE`) support via `node:ffi` and verified portable fallback (Windows and macOS x64) for protected hook transactions and artifact snapshot publication, preserving `Protected hook publication unavailable` and `atomic artifact publication is unavailable` refusals under `process.permission` or missing FFI on macOS arm64 and Linux.
+
 ## 0.4.0
 
 - Refuse an OpenCode project `oauth` setting before a broken transport is skipped, including a report-mode plan that also contains a valid server. The rule lives on the OpenCode adapter. A strict timeout is refused; report mode still omits an inexact timeout and continues. A millisecond count above 9007199254740991 is not written.

@@ -1,16 +1,15 @@
 export declare function assertProtectedVolume(files: readonly string[]): void;
-export declare function qualifyStagingHelper(): {
+export interface StagingRuntime {
     binary: string;
     cwd: string;
-    env: {
-        [key: string]: string | undefined;
-    };
-};
+    env: NodeJS.ProcessEnv;
+    portable?: boolean;
+}
+export declare function qualifyStagingHelper(): StagingRuntime;
 export interface DirectoryIdentity {
     directory: string;
     id: string;
 }
-export type StagingRuntime = ReturnType<typeof qualifyStagingHelper>;
 export interface PublicationWorkspace extends DirectoryIdentity {
     helper: StagingRuntime;
 }

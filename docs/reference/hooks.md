@@ -125,17 +125,13 @@ the root, file identities and bytes before changing a protected target or finish
 A same-byte replacement stops recovery. A staging refusal preserves native files. An unchanged
 selection checks its physical snapshots again after the participant's final pre-commit callback.
 
-On macOS arm64, the writer uses Node's built-in FFI and the Darwin directory-relative rename API.
-Before acquiring a writer lock, it queries each target volume for atomic exchange and exclusive
-rename support and checks that the staging helper can call FFI. The helper uses the working
-directory and environment captured by that check. A missing capability, unavailable FFI, the Node
-permission model or a different platform produces `Protected hook publication unavailable` before the transaction writes. Read-only
-planning, inspection and verification work independently of this check.
+On macOS arm64, the writer uses Node's built-in FFI and the Darwin directory-relative `renameatx_np` API (`RENAME_SWAP`, `RENAME_EXCL`, `RENAME_NOFOLLOW_ANY`), querying each target volume first. On Linux, the writer uses `node:ffi` with `renameat2` (`RENAME_EXCHANGE`, `RENAME_NOREPLACE`) and the FFI staging helper. On Windows and macOS x64 without `process.permission`, it uses verified relative-segment checks with exclusive staging and sibling-swap fallback. A missing Darwin volume capability, unavailable `node:ffi` on macOS arm64 or Linux, or the Node permission model produces `Protected hook publication unavailable` before the transaction writes. Read-only planning, inspection and verification work independently of this check.
 
 | Verified environment | Hook transaction |
 | --- | --- |
 | macOS 27.0.1 arm64, Node 26.13.0, APFS with both capabilities | Publish, delete and recover |
-| Same host with `--no-experimental-ffi` or the Node permission model | Refuse before creating workspace state |
+| Linux (`renameat2` via `node:ffi`) and portable fallback (Windows / macOS x64) | Publish, delete and recover without `process.permission` |
+| macOS arm64 or Linux with `--no-experimental-ffi`, or any runtime with the Node permission model | Refuse before creating workspace state |
 | Caller enables FFI explicitly, helper inherits `NODE_OPTIONS=--no-experimental-ffi` | Refuse before workspace and account locks or participant staging |
 
 The writer prepares each reserve relative to an open, verified ancestor. A short-lived Node process
