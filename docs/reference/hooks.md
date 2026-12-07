@@ -125,18 +125,36 @@ the root, file identities and bytes before changing a protected target or finish
 A same-byte replacement stops recovery. A staging refusal preserves native files. An unchanged
 selection checks its physical snapshots again after the participant's final pre-commit callback.
 
-On macOS arm64, the writer uses Node's built-in FFI and the Darwin directory-relative `renameatx_np` API (`RENAME_SWAP`, `RENAME_EXCL`, `RENAME_NOFOLLOW_ANY`), querying each target volume first. On Linux, the writer uses `node:ffi` with `renameat2` (`RENAME_EXCHANGE`, `RENAME_NOREPLACE`) and the FFI staging helper. On Windows and macOS x64 without `process.permission`, it uses verified relative-segment checks with exclusive staging and sibling-swap fallback. A missing Darwin volume capability, unavailable `node:ffi` on macOS arm64 or Linux, or the Node permission model produces `Protected hook publication unavailable` before the transaction writes. Read-only planning, inspection and verification work independently of this check.
+On macOS arm64, the writer queries each target volume and publishes through `renameatx_np`
+(`RENAME_SWAP`, `RENAME_EXCL`, `RENAME_NOFOLLOW_ANY`). It stages in-process through Node's
+built-in FFI using the fixed-arity `__openat`, `mkdirat` and `__error`. If a staging symbol
+is unavailable, it uses the staging helper while retaining Darwin's protected rename.
+Linux publishes through `renameat2` (`RENAME_EXCHANGE`, `RENAME_NOREPLACE`) and uses the same
+staging helper. Windows and macOS x64 use `node:fs` with verified relative-segment checks,
+exclusive staging and sibling-swap fallback. A missing Darwin volume capability,
+unavailable `node:ffi` on macOS arm64 or Linux, or the Node permission model produces
+`Protected hook publication unavailable` before the transaction writes. Read-only planning,
+inspection and verification work independently of this check.
 
 | Verified environment | Hook transaction |
 | --- | --- |
 | macOS 27.0.1 arm64, Node 26.13.0, APFS with both capabilities | Publish, delete and recover |
 | Linux (`renameat2` via `node:ffi`) and portable fallback (Windows / macOS x64) | Publish, delete and recover without `process.permission` |
 | macOS arm64 or Linux with `--no-experimental-ffi`, or any runtime with the Node permission model | Refuse before creating workspace state |
-| Caller enables FFI explicitly, helper inherits `NODE_OPTIONS=--no-experimental-ffi` | Refuse before workspace and account locks or participant staging |
+| Linux or macOS arm64 using the staging helper, with FFI disabled in the child's `NODE_OPTIONS` | Refuse before workspace and account locks or participant staging |
 
-The writer prepares each reserve relative to an open, verified ancestor. A short-lived Node process
-inherits its directory descriptor, descends one directory at a time without following symbolic links,
-and creates the image exclusively. It writes and sets permissions through the open file descriptor.
+The writer prepares each reserve relative to an open, verified ancestor. On macOS arm64 the
+in-process path opens each directory without following symbolic links and creates images
+exclusively. The `stage-image.js` helper inherits open directory descriptors and uses `fchdir`
+to walk each path. One invocation prepares the reserves needed by a forward or rollback phase,
+including targets under different anchors. Each phase can skip staging for targets with an
+existing proof. Before acquiring locks, the writer qualifies the helper with `--probe`.
+Nested locks reuse the result for the same Node executable, helper path, working directory and
+environment, including `NODE_OPTIONS`. In-process and portable staging require no helper probe.
+
+The writer creates images with mode `0o600` and writes and sets final permissions through the
+open file descriptor on POSIX. For every publication, it verifies the preimage and checkpoints
+that target in the journal before renaming. It checks the displaced image after the rename.
 For replacement, the writer exchanges the prepared file with the live file. For deletion, it moves
 the live inode to an empty reserved name. The journal identifies the private sibling directory
 `.layout-*` and its `image` entry for each publication. Recovery verifies the displaced inode
@@ -146,8 +164,9 @@ entry contains the displaced version. If the destination appears during exclusiv
 file keeps the native name and the prepared version stays in the reserved entry. Application stops
 and the journal stays pending. Preserve
 both paths and the journal when resolving the conflict. Successful completion removes the verified
-reserved entries. A process stopped while preparing a private directory, before its identity reaches
-the journal, can leave that directory for manual inspection. Losing the journal can likewise leave
+reserved entries. A stopped process or a failed batch can leave reserves whose identities never
+reached the journal. Recovery cannot identify these reserves and leaves them for manual inspection.
+Losing the journal can likewise leave
 reserved entries that reconciliation cannot identify. These private directories and the writer's
 coordination files must remain under the control of the transaction while it runs.
 

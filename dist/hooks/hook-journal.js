@@ -1,7 +1,7 @@
 import { lstatSync, readFileSync, realpathSync, rmdirSync, unlinkSync } from 'node:fs';
 import path from 'node:path';
 import { sha256 } from '../layout/fs.js';
-import { assertProtectedVolume, protectedRename, stageImage } from './protected-rename.js';
+import { assertProtectedVolume, protectedRename, qualifyStagingHelper, stageImage, stageImages } from './protected-rename.js';
 export function fileIdentity(file) {
     const stat = lstatSync(file, { bigint: true, throwIfNoEntry: false });
     return stat ? `${stat.dev}:${stat.ino}:${stat.birthtimeNs}` : null;
@@ -181,13 +181,17 @@ function evidence(row, direction, terminal = false) {
         throw new Error('Protected target has an unrecognized value in ' + slot);
     return { slot, dir, prepared, finished: displaced || (terminal && image.id === null) };
 }
-function prepareImage(row, p, direction, source, value, workspace) {
+function stagingRequest(row, p, value) {
+    if (value !== null && typeof value !== 'string')
+        return invalid();
     const parent = path.dirname(row.file);
     let directory = parent;
     for (let i = 0; i < p.ancestor.up; i++)
         directory = path.dirname(directory);
     const mode = (lstatSync(row.file, { throwIfNoEntry: false })?.mode ?? 0o600) & 0o777;
-    const staged = stageImage(parent, { directory, id: p.ancestor.id }, workspace, value, mode);
+    return { parent, ancestor: { directory, id: p.ancestor.id }, value, mode };
+}
+function recordImage(p, direction, source, staged) {
     p.ancestor = { up: 0, id: staged.parentId };
     p[direction === 'after' ? 'after' : 'restored'] = staged.imageId;
     p[direction === 'after' ? 'forward' : 'undo'] = { directory: staged.directory, directoryId: staged.directoryId,
@@ -207,16 +211,17 @@ export function upgradeLegacyTargets(rows, rollback, workspace) {
         const physical = { before: source.id, ancestor: ancestor(row.file), observed: [] };
         return { source, desired, row: { file: row.file, before: digest(source.bytes), after: digest(desired), physical } };
     });
-    for (const { row, source, desired } of targets)
-        if (source.bytes !== desired) {
-            prepareImage(row, row.physical, 'after', source, desired, workspace);
-            if (!evidence(row, 'after')?.prepared)
-                throw new Error('Protected target changed');
-        }
+    const changed = targets.filter(({ source, desired }) => source.bytes !== desired);
+    const staged = stageImages(changed.map(({ row, desired }) => stagingRequest(row, row.physical, desired)), workspace);
+    for (const [index, { row, source }] of changed.entries()) {
+        recordImage(row.physical, 'after', source, staged[index]);
+        if (!evidence(row, 'after')?.prepared)
+            throw new Error('Protected target changed');
+    }
     checkSnapshots(targets.map(t => t.row), 'before');
     return targets.map(t => t.row);
 }
-function writeTarget(row, direction, checkpoint, check, workspace) {
+function writeTarget(row, direction, checkpoint, check, workspace, batch) {
     assertProtectedVolume([row.file]);
     const source = currentImage(row);
     check(source);
@@ -225,9 +230,17 @@ function writeTarget(row, direction, checkpoint, check, workspace) {
     const p = row.physical ?? { before: source.id, observed: [], ancestor: ancestor(row.file) };
     const record = direction === 'after' ? 'forward' : 'undo';
     if (!p[record]) {
-        if (value !== null && typeof value !== 'string')
-            return invalid();
-        prepareImage(row, p, direction, source, value, workspace);
+        if (batch && (source.id !== batch.source.id || source.bytes !== batch.source.bytes))
+            throw new Error('Protected target changed');
+        let staged = batch?.proof;
+        if (!staged) {
+            const request = stagingRequest(row, p, value);
+            staged = stageImage(request.parent, request.ancestor, workspace, request.value, request.mode);
+        }
+        const confirmed = currentImage(row);
+        if (confirmed.id !== source.id || confirmed.bytes !== source.bytes)
+            throw new Error('Protected target changed');
+        recordImage(p, direction, source, staged);
         if (row.physical) {
             if (!checkpoint)
                 throw new Error('Missing publication checkpoint');
@@ -251,6 +264,26 @@ function writeTarget(row, direction, checkpoint, check, workspace) {
         throw new Error('Protected hook publication conflict in ' + staged.dir);
     if (!row.physical)
         cleanJournalTemporaries({ version: 1, phase: 'committed', targets: [tracked] });
+}
+function writeTargets(rows, direction, checkpoint, check, workspace) {
+    if (!rows.length)
+        return;
+    const batch = new Map();
+    const record = direction === 'after' ? 'forward' : 'undo';
+    if ((workspace?.helper ?? qualifyStagingHelper()).mode === 'helper') {
+        const jobs = rows.filter(row => !row.physical?.[record]).map(row => {
+            assertProtectedVolume([row.file]);
+            const source = currentImage(row);
+            check(row, source);
+            const physical = row.physical ?? { before: source.id, observed: [], ancestor: ancestor(row.file) };
+            return { row, source, request: stagingRequest(row, physical, row[direction]) };
+        });
+        const proofs = stageImages(jobs.map(job => job.request), workspace);
+        for (const [index, { row, source }] of jobs.entries())
+            batch.set(row, { proof: proofs[index], source });
+    }
+    for (const row of rows)
+        writeTarget(row, direction, checkpoint, image => check(row, image), workspace, batch.get(row));
 }
 export function checkJournalTemporaries(journal, terminal = false) {
     for (const row of journal.targets) {
@@ -284,11 +317,9 @@ export function applyTargets(journal, checkpoint, workspace) {
     if (journal.phase !== 'pending')
         throw new Error('Operation is terminal');
     checkLatest(journal.targets);
-    for (const row of journal.targets) {
-        if (!same(row.observed?.length ? row.observed.at(-1) : row.before, row.after))
-            writeTarget(row, 'after', checkpoint, image => { if (!latestMatches(row, image))
-                throw new Error('Protected target changed'); }, workspace);
-    }
+    const rows = journal.targets.filter(row => !same(row.observed?.length ? row.observed.at(-1) : row.before, row.after));
+    writeTargets(rows, 'after', checkpoint, (row, image) => { if (!latestMatches(row, image))
+        throw new Error('Protected target changed'); }, workspace);
     checkSnapshots(journal.targets, 'after');
 }
 export function finishReconciliation(journal, checkpoint, workspace) {
@@ -302,12 +333,10 @@ export function finishReconciliation(journal, checkpoint, workspace) {
             throw new Error('Protected target has an unrecognized value');
         return true;
     };
-    journal.targets.forEach(pending);
+    const rows = journal.targets.filter(pending);
     checkJournalTemporaries(journal);
-    for (const row of journal.targets)
-        if (pending(row))
-            writeTarget(row, 'after', checkpoint, image => { if (!isImage(row, image, 'before'))
-                throw new Error('Protected target changed'); }, workspace);
+    writeTargets(rows, 'after', checkpoint, (row, image) => { if (!isImage(row, image, 'before'))
+        throw new Error('Protected target changed'); }, workspace);
     checkSnapshots(journal.targets, 'after');
 }
 export function rollbackTargets(journal, checkpoint, workspace) {
@@ -321,12 +350,9 @@ export function rollbackTargets(journal, checkpoint, workspace) {
             throw new Error('Protected target has an unrecognized value');
         return true;
     };
-    for (const row of journal.targets)
-        pending(row);
+    const rows = [...journal.targets.filter(row => pending(row))].reverse();
     checkJournalTemporaries(journal);
-    for (const row of [...journal.targets].reverse())
-        if (pending(row))
-            writeTarget(row, 'before', checkpoint, image => { if (!pending(row, image))
-                throw new Error('Protected target changed'); }, workspace);
+    writeTargets(rows, 'before', checkpoint, (row, image) => { if (!pending(row, image))
+        throw new Error('Protected target changed'); }, workspace);
     checkSnapshots(journal.targets, 'before');
 }

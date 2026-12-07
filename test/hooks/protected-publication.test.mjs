@@ -358,6 +358,16 @@ test('the staging helper must have FFI before either lock or participant staging
       import {prepareWorkspaceHooks,applyPreparedWorkspaceHooks} from 'agent-hands';
       const input=JSON.parse(process.argv[1]),available=process.argv[2]==='yes';
       assert.ok(process.getBuiltinModule('node:ffi'));
+      // Darwin normally stages in-process. Exercise the helper's preflight explicitly.
+      const get=process.getBuiltinModule;
+      process.getBuiltinModule=name=>{
+        const mod=get(name);
+        if(name!=='node:ffi')return mod;
+        return {...mod,dlopen(lib,spec){
+          if(spec.__openat)throw Error('missing __openat');
+          return mod.dlopen(lib,spec);
+        }};
+      };
       const calls=[];
       const prepared=prepareWorkspaceHooks(input);
       const apply=()=>applyPreparedWorkspaceHooks(prepared,{id:'ffi-check',async stage(op){calls.push(op);process.env.NODE_OPTIONS='--no-experimental-ffi';},

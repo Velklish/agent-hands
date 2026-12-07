@@ -1,14 +1,21 @@
 // Protected hook publication across Darwin arm64 (renameatx_np), Linux (renameat2),
 // and portable runtimes (Windows / macOS x64) with verified preimages and exclusive staging.
-import { randomUUID } from 'node:crypto';
-import { chmodSync, closeSync, constants, fchmodSync, fstatSync, lstatSync, mkdirSync, mkdtempSync, openSync, renameSync, writeFileSync, } from 'node:fs';
+import { createHash, randomInt, randomUUID } from 'node:crypto';
+import { chmodSync, closeSync, constants, fchmodSync, fstatSync, lstatSync, mkdirSync, mkdtempSync, openSync, renameSync, writeFileSync, writeSync, } from 'node:fs';
+import { constants as osConstants } from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 const swap = 2, exclusive = 4, noFollowAny = 16;
 const linuxNoReplace = 1, linuxExchange = 2;
 const requiredCapabilities = 0x00040000 | 0x00080000;
+const directoryFlags = constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW;
+const darwinCloseOnExec = 0x01000000;
+const darwinRemoveDirectory = 0x0080;
+const stagingAlphabet = 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789';
 const unsupported = () => new Error('Protected hook publication unavailable');
+const directoryChanged = () => new Error('Protected directory changed');
+const stagingFailed = () => new Error('Protected staging failed');
 function platformMode() {
     if (process.permission)
         throw unsupported();
@@ -20,6 +27,19 @@ function platformMode() {
         return 'portable';
     throw unsupported();
 }
+function darwinStaging(ffi) {
+    try {
+        // Darwin's public openat is variadic. __openat has a fixed signature.
+        const { lib, functions } = ffi.dlopen(null, {
+            __openat: { arguments: ['i32', 'pointer', 'i32', 'u16'], return: 'i32' },
+            mkdirat: { arguments: ['i32', 'pointer', 'u16'], return: 'i32' },
+            __error: { arguments: [], return: 'pointer' },
+            unlinkat: { arguments: ['i32', 'pointer', 'i32'], return: 'i32' },
+        });
+        return { lib, functions, errno: () => ffi.getInt32(functions.__error(), 0) };
+    }
+    catch { /* The staging helper only needs fchdir. */ }
+}
 function nativeLibrary() {
     const mode = platformMode();
     if (mode === 'portable')
@@ -28,14 +48,11 @@ function nativeLibrary() {
         const ffi = process.getBuiltinModule('node:ffi');
         if (ffi) {
             if (mode === 'darwin-arm64') {
-                return {
-                    mode,
-                    ...ffi.dlopen(null, {
-                        fchdir: { arguments: ['i32'], return: 'i32' },
-                        getattrlist: { arguments: ['pointer', 'pointer', 'pointer', 'u64', 'u32'], return: 'i32' },
-                        renameatx_np: { arguments: ['i32', 'pointer', 'i32', 'pointer', 'u32'], return: 'i32' },
-                    }),
-                };
+                const native = ffi.dlopen(null, {
+                    getattrlist: { arguments: ['pointer', 'pointer', 'pointer', 'u64', 'u32'], return: 'i32' },
+                    renameatx_np: { arguments: ['i32', 'pointer', 'i32', 'pointer', 'u32'], return: 'i32' },
+                });
+                return { mode, ...native, staging: darwinStaging(ffi) };
             }
             return {
                 mode,
@@ -106,16 +123,152 @@ export function assertProtectedVolume(files) {
     }
 }
 const helperScript = fileURLToPath(new URL('./stage-image.js', import.meta.url));
+const probeResults = new Map();
 export function qualifyStagingHelper() {
     const mode = platformMode();
     if (mode === 'portable')
-        return { binary: process.execPath, cwd: process.cwd(), env: { ...process.env }, portable: true };
-    const runtime = { binary: process.execPath, cwd: process.cwd(), env: { ...process.env } };
-    const check = spawnSync(runtime.binary, [helperScript, '--probe'], { cwd: runtime.cwd, env: runtime.env,
-        stdio: ['ignore', 'pipe', 'ignore'], encoding: 'utf8' });
-    if (check.status !== 0 || check.stdout !== 'ready')
+        return { mode };
+    const native = getLibrary();
+    if (native.mode === 'darwin-arm64' && native.staging)
+        return { mode: native.mode, access: native.staging };
+    const runtime = { mode: 'helper', binary: process.execPath, cwd: process.cwd(), env: { ...process.env } };
+    const environment = Object.keys(runtime.env).sort().map(key => [key, runtime.env[key]]);
+    const key = createHash('sha256').update(JSON.stringify([runtime.binary, helperScript, runtime.cwd, environment])).digest('hex');
+    let ready = probeResults.get(key);
+    if (ready === undefined) {
+        const check = spawnSync(runtime.binary, [helperScript, '--probe'], { cwd: runtime.cwd, env: runtime.env,
+            stdio: ['ignore', 'pipe', 'ignore'], encoding: 'utf8' });
+        ready = check.status === 0 && check.stdout === 'ready';
+        if (probeResults.size === 16)
+            probeResults.delete(probeResults.keys().next().value);
+        probeResults.set(key, ready);
+    }
+    if (!ready)
         throw unsupported();
     return runtime;
+}
+function resolveStaging(request, workspace) {
+    const { parent, ancestor, value, mode } = request;
+    const contains = (base, dir) => {
+        const relative = path.relative(base, dir);
+        return relative !== '..' && !relative.startsWith('..' + path.sep) && !path.isAbsolute(relative);
+    };
+    const anchor = workspace && contains(workspace.directory, ancestor.directory) ? workspace : ancestor;
+    const components = (directory) => path.relative(anchor.directory, directory).split(path.sep).filter(Boolean);
+    const { directory } = ancestor;
+    if (!contains(directory, parent))
+        throw directoryChanged();
+    const parts = components(parent);
+    return { anchor, parts, ancestorIndex: components(directory).length, ancestorId: ancestor.id, value, mode };
+}
+function stageImageDarwin(access, { anchor, parts, ancestorIndex, ancestorId, value, mode }) {
+    const { __openat, mkdirat, unlinkat } = access.functions;
+    const { ENOENT, EEXIST } = osConstants.errno;
+    const flags = directoryFlags | darwinCloseOnExec;
+    // Validate each component before opening or creating any directories.
+    const names = parts.map(pathname);
+    let parent = openSync(anchor.directory, flags);
+    try {
+        let parentId = directoryId(fstatSync(parent, { bigint: true }));
+        if (parentId !== anchor.id)
+            throw directoryChanged();
+        for (let index = 0; index <= names.length; index++) {
+            if (index === ancestorIndex && parentId !== ancestorId)
+                throw directoryChanged();
+            if (index === names.length)
+                break;
+            const name = names[index];
+            let next = __openat(parent, name, flags, 0);
+            if (next < 0) {
+                const errno = access.errno();
+                if (errno !== ENOENT || index < ancestorIndex)
+                    throw stagingFailed();
+                if (mkdirat(parent, name, 0o777) < 0 && access.errno() !== EEXIST)
+                    throw stagingFailed();
+                next = __openat(parent, name, flags, 0);
+                if (next < 0) {
+                    access.errno();
+                    throw stagingFailed();
+                }
+            }
+            const previous = parent;
+            parent = next;
+            closeSync(previous);
+            parentId = directoryId(fstatSync(parent, { bigint: true }));
+        }
+        for (let attempt = 0; attempt < 8; attempt++) {
+            let suffix = randomInt(stagingAlphabet.length ** 6);
+            let directory = '.layout-';
+            for (let index = 0; index < 6; index++) {
+                directory += stagingAlphabet[suffix % stagingAlphabet.length];
+                suffix = Math.floor(suffix / stagingAlphabet.length);
+            }
+            const name = pathname(directory);
+            if (mkdirat(parent, name, 0o700) < 0) {
+                if (access.errno() === EEXIST)
+                    continue;
+                throw stagingFailed();
+            }
+            const image = pathname('image');
+            let stage = -1;
+            let created = false;
+            let complete = false;
+            try {
+                stage = __openat(parent, name, flags, 0);
+                if (stage < 0) {
+                    access.errno();
+                    throw stagingFailed();
+                }
+                const stat = fstatSync(stage, { bigint: true });
+                if (!stat.isDirectory() || stat.uid !== BigInt(process.getuid()) || (stat.mode & 63n) !== 0n)
+                    throw new Error('Private staging directory required');
+                const proof = { parentId, directory, directoryId: directoryId(stat),
+                    imageId: null, imageSize: null, imageMode: null };
+                if (value !== null) {
+                    const file = __openat(stage, image, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL |
+                        constants.O_NOFOLLOW | darwinCloseOnExec, 0o600);
+                    if (file < 0) {
+                        access.errno();
+                        throw stagingFailed();
+                    }
+                    created = true;
+                    try {
+                        const bytes = Buffer.from(value);
+                        for (let offset = 0; offset < bytes.length;) {
+                            const count = writeSync(file, bytes, offset, bytes.length - offset);
+                            if (!count)
+                                throw stagingFailed();
+                            offset += count;
+                        }
+                        fchmodSync(file, mode);
+                        const written = fstatSync(file, { bigint: true });
+                        proof.imageId = directoryId(written);
+                        proof.imageSize = Number(written.size);
+                        proof.imageMode = Number(written.mode & 511n);
+                    }
+                    finally {
+                        closeSync(file);
+                    }
+                }
+                complete = true;
+                return proof;
+            }
+            finally {
+                if (!complete) {
+                    if (created && unlinkat(stage, image, 0) < 0)
+                        access.errno();
+                    if (unlinkat(parent, name, darwinRemoveDirectory) < 0)
+                        access.errno();
+                }
+                if (stage >= 0)
+                    closeSync(stage);
+            }
+        }
+        throw stagingFailed();
+    }
+    finally {
+        closeSync(parent);
+    }
 }
 function stageImagePortable(anchor, parts, ancestorIndex, ancestorId, value, mode) {
     const anchorStat = lstatSync(anchor.directory, { bigint: true, throwIfNoEntry: false });
@@ -154,8 +307,8 @@ function stageImagePortable(anchor, parts, ancestorIndex, ancestorId, value, mod
         (process.platform !== 'win32' && (Number(stageStat.uid) !== process.getuid?.() || (Number(stageStat.mode) & 0o077)))) {
         throw new Error('Private staging directory required');
     }
-    const directoryIdValue = directoryId(stageStat);
-    let imageId = null;
+    const proof = { parentId, directory: path.basename(stageDir), directoryId: directoryId(stageStat),
+        imageId: null, imageSize: null, imageMode: null };
     if (value !== null) {
         const flags = constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | (process.platform === 'win32' ? 0 : constants.O_NOFOLLOW);
         const fd = openSync(path.join(stageDir, 'image'), flags, 0o600);
@@ -163,40 +316,65 @@ function stageImagePortable(anchor, parts, ancestorIndex, ancestorId, value, mod
             writeFileSync(fd, value);
             if (process.platform !== 'win32')
                 fchmodSync(fd, mode);
-            imageId = directoryId(fstatSync(fd, { bigint: true }));
+            const written = fstatSync(fd, { bigint: true });
+            proof.imageId = directoryId(written);
+            proof.imageSize = Number(written.size);
+            proof.imageMode = Number(written.mode & 511n);
         }
         finally {
             closeSync(fd);
         }
     }
-    return { parentId, directory: path.basename(stageDir), directoryId: directoryIdValue, imageId };
+    return proof;
 }
-export function stageImage(parent, ancestor, workspace, value, mode) {
-    const platform = platformMode();
-    const within = workspace && path.relative(workspace.directory, ancestor.directory);
-    const anchor = workspace && within !== undefined && within !== '..' && !within.startsWith('..' + path.sep) ? workspace : ancestor;
-    const components = (directory) => path.relative(anchor.directory, directory).split(path.sep).filter(Boolean);
-    const parts = components(parent);
-    const ancestorIndex = components(ancestor.directory).length;
-    if (platform === 'portable' || workspace?.helper?.portable) {
-        return stageImagePortable(anchor, parts, ancestorIndex, ancestor.id, value, mode);
-    }
-    const fd = openSync(anchor.directory, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW);
+export function stageImages(requests, workspace) {
+    platformMode();
+    if (!requests.length)
+        return [];
+    const runtime = workspace?.helper ?? qualifyStagingHelper();
+    const jobs = requests.map(request => resolveStaging(request, workspace));
+    if (runtime.mode === 'portable')
+        return jobs.map(({ anchor, parts, ancestorIndex, ancestorId, value, mode }) => stageImagePortable(anchor, parts, ancestorIndex, ancestorId, value, mode));
+    if (runtime.mode === 'darwin-arm64')
+        return jobs.map(job => stageImageDarwin(runtime.access, job));
+    const anchors = new Map();
+    const payloads = [];
     try {
-        const stat = fstatSync(fd, { bigint: true });
-        if (anchor.id !== directoryId(stat))
-            throw new Error('Protected directory changed');
-        const options = { parts, ancestorIndex, ancestorId: ancestor.id, mode, hasImage: value !== null };
-        const runtime = workspace?.helper ?? qualifyStagingHelper();
-        const child = spawnSync(runtime.binary, [helperScript, JSON.stringify(options)], { cwd: runtime.cwd, env: runtime.env,
-            stdio: ['pipe', 'pipe', 'pipe', fd], input: value ?? '', encoding: 'utf8' });
+        const options = jobs.map(({ anchor, parts, ancestorIndex, ancestorId, value, mode }) => {
+            let inherited = anchors.get(anchor.directory);
+            if (!inherited) {
+                const fd = openSync(anchor.directory, directoryFlags);
+                inherited = { fd, index: 3 + anchors.size };
+                anchors.set(anchor.directory, inherited);
+                inherited.id = directoryId(fstatSync(fd, { bigint: true }));
+            }
+            if (inherited.id !== anchor.id)
+                throw directoryChanged();
+            const bytes = value === null ? null : Buffer.from(value);
+            if (bytes)
+                payloads.push(bytes);
+            return { fd: inherited.index, parts, ancestorIndex, ancestorId, mode, size: bytes?.length ?? null };
+        });
+        const header = Buffer.from(JSON.stringify(options));
+        const length = Buffer.alloc(4);
+        length.writeUInt32LE(header.length);
+        const child = spawnSync(runtime.binary, [helperScript], { cwd: runtime.cwd, env: runtime.env,
+            stdio: ['pipe', 'pipe', 'pipe', ...Array.from(anchors.values(), entry => entry.fd)],
+            input: Buffer.concat([length, header, ...payloads]), encoding: 'utf8' });
         if (child.status !== 0)
-            throw new Error('Protected staging failed');
-        return JSON.parse(child.stdout);
+            throw stagingFailed();
+        const proofs = JSON.parse(child.stdout);
+        if (proofs.length !== jobs.length)
+            throw stagingFailed();
+        return proofs;
     }
     finally {
-        closeSync(fd);
+        for (const { fd } of anchors.values())
+            closeSync(fd);
     }
+}
+export function stageImage(parent, ancestor, workspace, value, mode) {
+    return stageImages([{ parent, ancestor, value, mode }], workspace)[0];
 }
 export function protectedRename(from, to, exchange, anchor) {
     const mode = platformMode();

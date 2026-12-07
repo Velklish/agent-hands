@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.4.3
+
+- Stage protected hook images in-process on macOS arm64. Batch staging on Linux and on macOS arm64 when the in-process staging symbols are unavailable. Reuse helper qualification across nested locks and transactions with the same runtime environment.
+
 ## 0.4.2
 
 - Reject concurrent removal or replacement (`ENOENT` / `ENOTDIR`) during portable `validatePublishedBinding` checks as `modified-artifact` instead of throwing raw filesystem errors, and guard portable `matchesFileByPath` and `inspectContentsByPath` `lstatSync` checks against vanished entries.
